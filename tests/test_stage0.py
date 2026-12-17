@@ -1,0 +1,38 @@
+import copy
+
+import torch
+
+from experiments.stage0 import run_seed
+from pu.data import split
+from pu.model import make_mlp
+from pu.rng import gen
+from pu.train import probe
+
+# Small random data, so the tests need no download and run in seconds.
+X = torch.rand(400, 784, generator=gen("test-x"))
+Y = torch.arange(400) % 10
+CFG = {"n_tasks": 2, "epochs_per_task": 1, "probe_epochs": 1, "lr": 1e-3, "batch": 16,
+       "train_per_class": 20, "val_per_class": 10, "gap_points": 10}
+
+
+def test_probe_does_not_change_the_model():
+    model = make_mlp(gen("test-model"))
+    before = copy.deepcopy(model.state_dict())
+    probe(model, X, Y, X, Y, epochs=1, batch=16, lr=1e-3, g=gen("test-probe"))
+    after = model.state_dict()
+    assert all(torch.equal(before[k], after[k]) for k in before)
+
+
+def test_train_and_validation_do_not_overlap():
+    idx = torch.arange(400).float().unsqueeze(1)  # each "image" is its own index
+    x_tr, y_tr, x_va, y_va = split(idx, Y, 0, 20, 10)
+    assert not set(x_tr.flatten().tolist()) & set(x_va.flatten().tolist())
+    assert torch.bincount(y_tr).tolist() == [20] * 10
+    assert torch.bincount(y_va).tolist() == [10] * 10
+
+
+def test_run_seed_is_repeatable():
+    first = run_seed(X, Y, 0, CFG, "cpu")
+    second = run_seed(X, Y, 0, CFG, "cpu")
+    assert first == second
+    assert len(first["rows"]) == 2

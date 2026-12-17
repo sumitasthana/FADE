@@ -1,1 +1,5 @@
 day-zero-docs/
+data/
+results/
+__pycache__/
+.pytest_cache/

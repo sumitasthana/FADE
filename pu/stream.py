@@ -1,0 +1,37 @@
+import torch
+
+from pu.rng import gen
+
+
+def volatile_classes(seed):
+    """Return the 5 classes whose labels change at every task.
+
+    The split rotates with the seed. Over any 10 seeds in a row, each class
+    is volatile 5 times and stable 5 times.
+    """
+    return [(seed + i) % 10 for i in range(5)]
+
+
+def make_schedule(seed, n_tasks):
+    """Return the label of every class at every task: schedule[task][class].
+
+    A stable class always keeps its own number as its label.
+    Volatile classes swap labels among themselves at every task.
+    No volatile class keeps the same label in two tasks in a row.
+    """
+    vol = volatile_classes(seed)
+    g = gen(seed, "schedule")
+    schedule = []
+    prev = None
+    for _ in range(n_tasks):
+        # Draw random orders until none of the 5 labels stays in place.
+        while True:
+            perm = [vol[i] for i in torch.randperm(5, generator=g).tolist()]
+            if prev is None or all(a != b for a, b in zip(perm, prev)):
+                break
+        labels = list(range(10))
+        for cls, label in zip(vol, perm):
+            labels[cls] = label
+        schedule.append(labels)
+        prev = perm
+    return schedule
