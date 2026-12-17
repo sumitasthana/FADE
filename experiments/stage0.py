@@ -16,6 +16,7 @@ Smoke:  python experiments/stage0.py --config configs/stage0.json --smoke
 import argparse
 import copy
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,7 @@ import torch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from pu import storage
 from pu.data import load_fashion_mnist, split
 from pu.model import init_linear, make_mlp
 from pu.rng import gen
@@ -82,6 +84,11 @@ def run_seed(x, y, seed, cfg, device):
     }
 
 
+def git(*args):
+    """Run one git command in the repo and return what it prints."""
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
@@ -99,21 +106,39 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
-                            text=True).stdout.strip()
+    commit = git("rev-parse", "HEAD")
+    # The tag name when the code sits exactly on a tag, else a short commit hash.
+    version = git("describe", "--tags", "--always")
+    # Each code version gets its own folder in the bucket, so versions never mix.
+    prefix = f"fade/{version}/stage0"
+    if not args.smoke:
+        # On this machine the bucket settings live in .env. On Colab the notebook sets them.
+        if (ROOT / ".env").exists():
+            for line in (ROOT / ".env").read_text().splitlines():
+                if "=" in line and not line.startswith("#"):
+                    name, value = line.split("=", 1)
+                    os.environ.setdefault(name.strip(), value.strip())
+        # Upload the config before any training. A missing or read-only key
+        # then fails here, in the first seconds, and not after the first seed.
+        storage.upload(args.config, f"{prefix}/config.json")
     x, y = load_fashion_mnist(ROOT / "data")
 
     results = []
     for seed in cfg["seeds"]:
         path = out / f"seed{seed}.json"
-        # A finished seed is skipped, so a disconnect loses one seed at most.
-        if path.exists() and not args.smoke:
+        key = f"{prefix}/seed{seed}.json"
+        # A seed already in the bucket is fetched and skipped,
+        # so a disconnect loses one seed at most. The smoke run saves nothing there.
+        if not args.smoke and storage.download(key, path):
             results.append(json.loads(path.read_text()))
             continue
         # ponytail: a seed restarts from task 0 after a disconnect.
         # Save weights at each task boundary when one seed takes too long to redo.
-        result = run_seed(x, y, seed, cfg, device) | {"config": cfg, "commit": commit}
+        result = run_seed(x, y, seed, cfg, device) | {
+            "config": cfg, "commit": commit, "version": version}
         path.write_text(json.dumps(result, indent=1))
+        if not args.smoke:
+            storage.upload(path, key)
         results.append(result)
 
     n_pass = sum(r["passed"] for r in results)
