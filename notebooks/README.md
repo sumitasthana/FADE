@@ -9,7 +9,7 @@ Every notebook in this folder is listed here. Add a row in the same commit that 
 - `NNN` is a running number with three digits. It only goes up and is never used twice.
 - `stage<S>` is the project stage from the plan, 0 to 4.
 - `<what>` says what the notebook checks, in one or two words. Example: `gate`.
-- `<variant>` says what makes this notebook different from its neighbours. Example: `probe1` means the test lesson is 1 epoch long.
+- `<variant>` says what makes this notebook different from its neighbours. Example: `probe1` means the test lesson is 1 epoch long. `randlabels` means each volatile picture gets its own random label.
 
 Rules:
 
@@ -25,9 +25,11 @@ Rules:
 | 001 | [001_stage0_gate_probe5.ipynb](001_stage0_gate_probe5.ipynb) | Does the network lose learning ability within ten tasks? Test lesson of 5 epochs. | `configs/stage0.json` | `exp-stage0-v1` | T4 | Run on 2026-12-17, final table not recorded yet | Gate failed. The first 6 finished seeds all failed. Largest gap 2.2 points, 10 needed. The old network often learns better than a new one. |
 | 002 | [002_stage0_gate_probe1.ipynb](002_stage0_gate_probe1.ipynb) | Same question. Test lesson of 1 epoch, since a long lesson may hide the loss. | `configs/stage0_probe1.json` | `exp-stage0-v2` | T4 | Done, 2026-12-17 | Gate failed. 2 of 10 seeds passed (seeds 4 and 5). The seed 9 result is read from run 003, whose first ten tasks give the same numbers. The old network drops in tasks 6 to 9 in five seeds. A new last layer removes the drop every time. Single gap values are noisy with a 1 epoch lesson. |
 | 003 | [003_stage0_gate_probe1_tasks20.ipynb](003_stage0_gate_probe1_tasks20.ipynb) | Does the loss grow when the stream is longer? 20 tasks, test lesson of 1 epoch. | `configs/stage0_probe1_tasks20.json` | `exp-stage0-v3` | T4 | Done, 2026-12-18 | Gate passed, 10 of 10 seeds. Largest gap per seed: 33 to 58 points. The loss starts between task 9 and task 12 in every seed. Details: [trajectory](../trajectory/README.md), findings F003 to F006. Gap of 10 or more in 2 of 100 checks in tasks 0 to 9, and in 68 of 100 checks in tasks 10 to 19. The old network is unsteady after task 10, not steadily falling. A new last layer keeps accuracy at 80 to 94 percent at every task, so the damage sits in the last layer. |
+| 004 | [004_stage0_gate_randlabels_tasks20.ipynb](004_stage0_gate_randlabels_tasks20.ipynb) | Can we damage the network so deeply that a new last layer alone does not repair it? Harder stream: a random label per picture for the volatile classes. 20 tasks, test lesson of 1 epoch. | `configs/stage0_randlabels_tasks20.json` | `exp-stage0-v4` | T4 | Not run yet | |
 
 ## Colab links
 
 - 001: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/001_stage0_gate_probe5.ipynb
 - 002: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/002_stage0_gate_probe1.ipynb
 - 003: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/003_stage0_gate_probe1_tasks20.ipynb
+- 004: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/004_stage0_gate_randlabels_tasks20.ipynb

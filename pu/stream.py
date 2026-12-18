@@ -12,6 +12,23 @@ def volatile_classes(seed):
     return [(seed + i) % 10 for i in range(5)]
 
 
+def picture_labels(y, seed, task):
+    """Return the training labels of one task for the harder stream.
+
+    `y` holds the true class of every picture. A picture of a stable class
+    keeps its class number as its label. Every picture of a volatile class
+    gets its own random label, drawn from the 5 volatile labels. So two
+    pictures of the same class can have different labels, and the network
+    can only learn them by heart. The draw is new at every task.
+    """
+    vol = torch.tensor(volatile_classes(seed))
+    is_vol = torch.isin(y, vol)
+    pick = torch.randint(5, (int(is_vol.sum()),), generator=gen(seed, task, "labels"))
+    labels = y.clone()
+    labels[is_vol] = vol[pick]
+    return labels
+
+
 def make_schedule(seed, n_tasks):
     """Return the label of every class at every task: schedule[task][class].
 

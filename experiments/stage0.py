@@ -29,8 +29,8 @@ from pu import storage
 from pu.data import load_fashion_mnist, split
 from pu.model import init_linear, make_mlp
 from pu.rng import gen
-from pu.stream import make_schedule, volatile_classes
-from pu.train import probe, train
+from pu.stream import make_schedule, picture_labels, volatile_classes
+from pu.train import accuracy, probe, train
 
 
 # Printed once at the start of a run, so the lines after it can be read alone.
@@ -50,6 +50,32 @@ A seed is one full repeat of the experiment with different random numbers.
 A seed passes when its gap reaches {gap} at some task. The gate needs 8 of 10 seeds.
 """
 
+# Extra lines for the harder stream, printed after GUIDE.
+HARD_GUIDE = """This run uses the harder stream
+-------------------------------
+During training, every picture of a volatile class gets its own random label,
+new at every task. The network can only learn these labels by heart.
+  memorized      = how many of these random labels the old network got right
+                   at the end of the task, in percent. 20 means it only guesses.
+The short lesson is still a normal task, where each class has one label.
+A seed now passes only when two things hold at the same task:
+  the new network beats the old network by {gap} points or more, and
+  the new network beats the "new last layer" network by {head} points or more.
+The second rule checks that a new last layer alone does NOT repair the loss.
+"""
+
+
+def row_passes(row, cfg):
+    """Does one task of one seed meet the gate?
+
+    Always needed: new network minus old network is at least gap_points.
+    If the config has head_gap_points: new network minus the network with a
+    new last layer must also be at least that large.
+    """
+    head = cfg.get("head_gap_points")
+    return (row["fresh"] - row["warm"] >= cfg["gap_points"]
+            and (head is None or row["fresh"] - row["headreset"] >= head))
+
 
 def run_seed(x, y, seed, cfg, device):
     """Run the stream for one seed and return its results as a dict."""
@@ -60,8 +86,12 @@ def run_seed(x, y, seed, cfg, device):
     labels = make_schedule(seed, cfg["n_tasks"] + 1)
     schedule = torch.tensor(labels, device=device)
     # P is measured on validation images of volatile classes only.
-    is_vol = torch.isin(y_va, torch.tensor(volatile_classes(seed), device=device))
+    vol = torch.tensor(volatile_classes(seed), device=device)
+    is_vol = torch.isin(y_va, vol)
     x_vol, y_vol = x_va[is_vol], y_va[is_vol]
+    vol_tr = torch.isin(y_tr, vol)
+    # Harder stream: every volatile picture gets its own random label.
+    per_picture = cfg.get("volatile_labels") == "per_picture"
 
     # Training starts fresh. The same Adam is kept across all tasks.
     model = make_mlp(gen(seed, "init")).to(device)
@@ -69,8 +99,13 @@ def run_seed(x, y, seed, cfg, device):
 
     rows = []
     for task in range(cfg["n_tasks"]):
-        train(model, opt, x_tr, schedule[task][y_tr], cfg["epochs_per_task"], cfg["batch"],
+        if per_picture:
+            task_labels = picture_labels(y_tr.cpu(), seed, task).to(device)
+        else:
+            task_labels = schedule[task][y_tr]
+        train(model, opt, x_tr, task_labels, cfg["epochs_per_task"], cfg["batch"],
               gen(seed, task, "train"))
+        # The short lesson always uses a normal task: one label per class.
         nxt = schedule[task + 1]
 
         def p(net):
@@ -85,11 +120,21 @@ def run_seed(x, y, seed, cfg, device):
             "warm": p(model),
             "fresh": p(make_mlp(gen(seed, task, "fresh")).to(device)),
             "headreset": p(head),
+            # Training accuracy on the volatile pictures at the end of this task.
+            "memorized": accuracy(model, x_tr[vol_tr], task_labels[vol_tr]),
         }
         rows.append(row)
         gap = row["fresh"] - row["warm"]
-        verdict = "learning ability lost" if gap >= cfg["gap_points"] else "still learns fine"
-        print(f"  seed {seed}, after task {task}: old network {row['warm']:.1f}%   "
+        if gap < cfg["gap_points"]:
+            verdict = "still learns fine"
+        elif "head_gap_points" not in cfg:
+            verdict = "learning ability lost"
+        elif row_passes(row, cfg):
+            verdict = "lost, and a new last layer does not repair it"
+        else:
+            verdict = "lost, but a new last layer repairs it"
+        memo = f"memorized {row['memorized']:.0f}%   " if per_picture else ""
+        print(f"  seed {seed}, after task {task}: {memo}old network {row['warm']:.1f}%   "
               f"new network {row['fresh']:.1f}%   new last layer {row['headreset']:.1f}%   "
               f"gap {gap:+.1f}  ({verdict})", flush=True)
 
@@ -98,7 +143,7 @@ def run_seed(x, y, seed, cfg, device):
         "volatile_classes": volatile_classes(seed),
         "schedule": labels,
         "rows": rows,
-        "passed": any(r["fresh"] - r["warm"] >= cfg["gap_points"] for r in rows),
+        "passed": any(row_passes(r, cfg) for r in rows),
     }
 
 
@@ -140,6 +185,8 @@ def main():
     x, y = load_fashion_mnist(ROOT / "data")
 
     print(GUIDE.format(n=cfg["probe_epochs"], gap=cfg["gap_points"]))
+    if cfg.get("volatile_labels") == "per_picture":
+        print(HARD_GUIDE.format(gap=cfg["gap_points"], head=cfg["head_gap_points"]))
     print(f"Running on: {device}. Seeds: {cfg['seeds']}. Tasks per seed: {cfg['n_tasks']}.")
 
     results = []
@@ -162,8 +209,7 @@ def main():
         results.append(result)
         best = max(r["fresh"] - r["warm"] for r in result["rows"])
         print(f"seed {seed} done: largest gap {best:+.1f}. "
-              f"{'PASSED' if result['passed'] else 'Not passed'}, "
-              f"a seed needs a gap of {cfg['gap_points']} or more.\n", flush=True)
+              f"{'PASSED' if result['passed'] else 'Not passed'}.\n", flush=True)
 
     n_pass = sum(r["passed"] for r in results)
     print(f"Final: {n_pass} of {len(results)} seeds passed. The gate needs 8 of 10.")

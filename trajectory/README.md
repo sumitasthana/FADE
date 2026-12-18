@@ -55,7 +55,7 @@ Status words:
 | --- | --- | --- |
 | Why does the loss start near task 10 in every seed? | F004 | Log weight size and the size of the outputs at every task. |
 | Is the last layer damaged by large weights, or by something else? | F006 | Compare the last layer weights before and after the start of the loss. |
-| How should the project compare repair methods when a last layer reset already repairs everything? | F006 | A decision for the plan, see F006. |
+| Does a harder stream damage the deeper layers, so that a new last layer is not enough? | F006 | Run 004. |
 
 ## Words used here
 

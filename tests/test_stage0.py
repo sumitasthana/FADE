@@ -36,3 +36,22 @@ def test_run_seed_is_repeatable():
     second = run_seed(X, Y, 0, CFG, "cpu")
     assert first == second
     assert len(first["rows"]) == 2
+
+
+def test_gate_with_two_rules_needs_both():
+    from experiments.stage0 import row_passes
+
+    repaired = {"warm": 40, "fresh": 85, "headreset": 84}
+    not_repaired = {"warm": 40, "fresh": 85, "headreset": 55}
+    one_rule = {"gap_points": 10}
+    two_rules = {"gap_points": 10, "head_gap_points": 10}
+    assert row_passes(repaired, one_rule)
+    assert not row_passes(repaired, two_rules)
+    assert row_passes(not_repaired, two_rules)
+
+
+def test_harder_stream_runs_and_is_repeatable():
+    cfg = CFG | {"volatile_labels": "per_picture", "head_gap_points": 10}
+    first = run_seed(X, Y, 0, cfg, "cpu")
+    assert first == run_seed(X, Y, 0, cfg, "cpu")
+    assert first != run_seed(X, Y, 0, CFG, "cpu")

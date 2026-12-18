@@ -34,4 +34,5 @@ Speculative reason: with every label change the last layer weights of the volati
 2. **Make the stream harder,** so that the damage also reaches the deeper layers.
 3. **Restrict the repairs** to methods that keep the learned weights of the last layer.
 
-Not decided yet.
+Decided on 2026-12-18: option 2. Options 1 and 3 bring little that is new, since a last layer reset is a simple and known repair.
+Run 004 tests a harder stream, where each volatile picture gets its own random label. Its gate has a second rule: the new network must also beat the "new last layer" network by 10 points.
