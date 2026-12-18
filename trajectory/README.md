@@ -1,0 +1,67 @@
+# Trajectory: what we learned, in order
+
+This folder is the memory of the project. Each key finding gets one short file and one row in the index below.
+A finding is one thing we learned from a run, written so that a new reader can follow it.
+
+## How this folder is organized
+
+- `findings/` holds one file per finding, named `F<NNN>_<short_name>.md`.
+- `trends/` holds tables made by analysis scripts from saved results. Nobody edits these by hand.
+- This file is the index.
+
+## Why findings are indexed by number, not by date or notebook
+
+- One finding can rest on several runs. Example: F006 rests on runs 002 and 003.
+- One run can give several findings. Example: run 003 gave four.
+- Several findings can come on the same day.
+
+So each finding has its own running number, `F001`, `F002`, and so on. The number only goes up and is never used twice.
+The date and the runs are columns in the index. The run numbers are the notebook numbers in [notebooks/README.md](../notebooks/README.md).
+
+## Rules
+
+- A finding is never deleted. If a later run proves it wrong, set its status to "Overturned" and name the finding that replaced it.
+- Every number in a finding names its source: a run log or a file in `trends/`.
+- A guess about the reason is marked "Speculative" and kept apart from what was measured.
+
+Status words:
+
+- **Solid**: seen in most seeds, far outside the noise.
+- **Tentative**: seen, but few seeds, or close to the noise, or the reason is unknown.
+- **Overturned**: a later run showed it was wrong.
+
+## Index of findings
+
+| ID | Date | Finding | Runs | Status | Effect on the plan |
+| --- | --- | --- | --- | --- | --- |
+| [F001](findings/F001_no_loss_in_ten_tasks_long_lesson.md) | 2026-12-17 | With a 5 epoch test lesson and 10 tasks, the old network shows no loss. It often learns better than a new network. | 001 | Solid for the 6 seeds seen | The gate as written in the plan fails. |
+| [F002](findings/F002_short_lesson_shows_first_drops.md) | 2026-12-17 | A 1 epoch test lesson shows first drops of the old network in tasks 6 to 9, but single values are noisy. | 002 | Tentative | Test lesson changed to 1 epoch. One value at one task is not a safe measure. |
+| [F003](findings/F003_loss_appears_with_twenty_tasks.md) | 2026-12-18 | With 20 tasks the loss is clear: 10 of 10 seeds pass, with gaps of 33 to 58 points. | 003 | Solid | Stage 0 gate passed. The stream needs 20 tasks. |
+| [F004](findings/F004_loss_starts_near_task_ten.md) | 2026-12-18 | The loss starts between task 9 and task 12 in every seed. Before that there is almost none. | 003 | Solid as a pattern, reason unknown | The repair point must move from task 5 to a point after the start of the loss. |
+| [F005](findings/F005_old_network_is_unsteady.md) | 2026-12-18 | After the loss starts, the old network is unsteady from task to task. It does not fall steadily. | 003 | Solid | The main measurement needs an average over several tasks or repeats. |
+| [F006](findings/F006_new_last_layer_repairs_all.md) | 2026-12-18 | A new last layer alone removes the loss at every task. The damage sits in the last layer. | 002, 003 | Solid | A last layer reset is a full repair here. The comparison of repair methods needs a decision before Stage 1. |
+
+## Findings by run
+
+| Run | Notebook | Findings |
+| --- | --- | --- |
+| 001 | `001_stage0_gate_probe5` | F001 |
+| 002 | `002_stage0_gate_probe1` | F002, F006 |
+| 003 | `003_stage0_gate_probe1_tasks20` | F003, F004, F005, F006 |
+
+## Open questions
+
+| Question | Comes from | How we could answer it |
+| --- | --- | --- |
+| Why does the loss start near task 10 in every seed? | F004 | Log weight size and the size of the outputs at every task. |
+| Is the last layer damaged by large weights, or by something else? | F006 | Compare the last layer weights before and after the start of the loss. |
+| How should the project compare repair methods when a last layer reset already repairs everything? | F006 | A decision for the plan, see F006. |
+
+## Words used here
+
+- **Old network**: the network trained on all tasks so far. The saved files call it `warm`.
+- **New network**: a brand new, untrained network. The saved files call it `fresh`.
+- **New last layer**: the old network with only its last layer made new. The saved files call it `headreset`.
+- **Gap**: new network minus old network, in points of accuracy. A large gap means the old network learns worse.
+- **Test lesson**: the short training on the next task that we use to measure learning ability.
+- **Seed**: one full repeat of the experiment with different random numbers.

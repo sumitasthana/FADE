@@ -12,6 +12,19 @@ import boto3
 from botocore.exceptions import ClientError
 
 
+def load_env(path):
+    """Read NAME=value lines from a .env file into the environment.
+
+    Does nothing if the file is missing. A setting that is already in the
+    environment is kept, so Colab Secrets win over the file.
+    """
+    if path.exists():
+        for line in path.read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                name, value = line.split("=", 1)
+                os.environ.setdefault(name.strip(), value.strip())
+
+
 def client():
     return boto3.client(
         "s3",

@@ -16,7 +16,6 @@ Smoke:  python experiments/stage0.py --config configs/stage0.json --smoke
 import argparse
 import copy
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -134,11 +133,7 @@ def main():
     prefix = f"fade/{version}/{name}"
     if not args.smoke:
         # On this machine the bucket settings live in .env. On Colab the notebook sets them.
-        if (ROOT / ".env").exists():
-            for line in (ROOT / ".env").read_text().splitlines():
-                if "=" in line and not line.startswith("#"):
-                    name, value = line.split("=", 1)
-                    os.environ.setdefault(name.strip(), value.strip())
+        storage.load_env(ROOT / ".env")
         # Upload the config before any training. A missing or read-only key
         # then fails here, in the first seconds, and not after the first seed.
         storage.upload(args.config, f"{prefix}/config.json")
