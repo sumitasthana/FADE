@@ -22,10 +22,12 @@ Rules:
 
 | No. | Notebook | Question | Config | Code tag | GPU | Status | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 001 | [001_stage0_gate_probe5.ipynb](001_stage0_gate_probe5.ipynb) | Does the network lose learning ability within ten tasks? Test lesson of 5 epochs. | `configs/stage0.json` | `exp-stage0-v1` | T4 | Running, 2026-12-17 | Gate cannot pass. The first 6 finished seeds all failed. Largest gap 2.2 points, 10 needed. The old network often learns better than a new one. |
-| 002 | [002_stage0_gate_probe1.ipynb](002_stage0_gate_probe1.ipynb) | Same question. Test lesson of 1 epoch, since a long lesson may hide the loss. | `configs/stage0_probe1.json` | `exp-stage0-v2` | T4 | Not run yet | |
+| 001 | [001_stage0_gate_probe5.ipynb](001_stage0_gate_probe5.ipynb) | Does the network lose learning ability within ten tasks? Test lesson of 5 epochs. | `configs/stage0.json` | `exp-stage0-v1` | T4 | Run on 2026-12-17, final table not recorded yet | Gate failed. The first 6 finished seeds all failed. Largest gap 2.2 points, 10 needed. The old network often learns better than a new one. |
+| 002 | [002_stage0_gate_probe1.ipynb](002_stage0_gate_probe1.ipynb) | Same question. Test lesson of 1 epoch, since a long lesson may hide the loss. | `configs/stage0_probe1.json` | `exp-stage0-v2` | T4 | Run on 2026-12-17, seed 9 not recorded yet | Gate failed. 2 of the first 9 seeds passed (seeds 4 and 5). The old network drops in tasks 6 to 9 in five seeds. A new last layer removes the drop every time. Single gap values are noisy with a 1 epoch lesson. |
+| 003 | [003_stage0_gate_probe1_tasks20.ipynb](003_stage0_gate_probe1_tasks20.ipynb) | Does the loss grow when the stream is longer? 20 tasks, test lesson of 1 epoch. | `configs/stage0_probe1_tasks20.json` | `exp-stage0-v3` | T4 | Not run yet | |
 
 ## Colab links
 
 - 001: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/001_stage0_gate_probe5.ipynb
 - 002: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/002_stage0_gate_probe1.ipynb
+- 003: https://colab.research.google.com/github/sumitasthana/FADE/blob/main/notebooks/003_stage0_gate_probe1_tasks20.ipynb
