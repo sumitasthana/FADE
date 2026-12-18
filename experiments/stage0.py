@@ -115,7 +115,9 @@ def main():
     args = parser.parse_args()
 
     cfg = json.loads(Path(args.config).read_text())
-    out = ROOT / "results" / "stage0"
+    # Each config gets its own results folder, named after the config file.
+    name = Path(args.config).stem
+    out = ROOT / "results" / name
     if args.smoke:
         cfg.update(seeds=[0], n_tasks=2, epochs_per_task=1, probe_epochs=1,
                    train_per_class=20, val_per_class=20)
@@ -129,7 +131,7 @@ def main():
     # The tag name when the code sits exactly on a tag, else a short commit hash.
     version = git("describe", "--tags", "--always")
     # Each code version gets its own folder in the bucket, so versions never mix.
-    prefix = f"fade/{version}/stage0"
+    prefix = f"fade/{version}/{name}"
     if not args.smoke:
         # On this machine the bucket settings live in .env. On Colab the notebook sets them.
         if (ROOT / ".env").exists():
