@@ -34,6 +34,24 @@ from pu.stream import make_schedule, volatile_classes
 from pu.train import probe, train
 
 
+# Printed once at the start of a run, so the lines after it can be read alone.
+GUIDE = """
+How to read the lines below
+---------------------------
+Question: after training on many tasks, can the network still learn a new one?
+After each task we give three networks the same short lesson ({n} epochs)
+on the NEXT task, then test them. Each number is test accuracy in percent.
+  old network    = the network trained on all tasks so far
+  new network    = a brand new, untrained network
+  new last layer = the old network with only its last layer made new
+  gap            = new network minus old network
+Gap near 0: the old network still learns as well as a new one.
+Gap of {gap} or more: the old network has lost learning ability (plasticity loss).
+A seed is one full repeat of the experiment with different random numbers.
+A seed passes when its gap reaches {gap} at some task. The gate needs 8 of 10 seeds.
+"""
+
+
 def run_seed(x, y, seed, cfg, device):
     """Run the stream for one seed and return its results as a dict."""
     x_tr, y_tr, x_va, y_va = (
@@ -70,10 +88,11 @@ def run_seed(x, y, seed, cfg, device):
             "headreset": p(head),
         }
         rows.append(row)
-        # How to read this line: gap = fresh minus warm. A gap of 10 or more
-        # means the trained network learns clearly worse than a new one.
-        print(f"seed {seed} task {task}: warm {row['warm']:.1f} fresh {row['fresh']:.1f} "
-              f"headreset {row['headreset']:.1f} gap {row['fresh'] - row['warm']:.1f}", flush=True)
+        gap = row["fresh"] - row["warm"]
+        verdict = "learning ability lost" if gap >= cfg["gap_points"] else "still learns fine"
+        print(f"  seed {seed}, after task {task}: old network {row['warm']:.1f}%   "
+              f"new network {row['fresh']:.1f}%   new last layer {row['headreset']:.1f}%   "
+              f"gap {gap:+.1f}  ({verdict})", flush=True)
 
     return {
         "seed": seed,
@@ -123,6 +142,9 @@ def main():
         storage.upload(args.config, f"{prefix}/config.json")
     x, y = load_fashion_mnist(ROOT / "data")
 
+    print(GUIDE.format(n=cfg["probe_epochs"], gap=cfg["gap_points"]))
+    print(f"Running on: {device}. Seeds: {cfg['seeds']}. Tasks per seed: {cfg['n_tasks']}.")
+
     results = []
     for seed in cfg["seeds"]:
         path = out / f"seed{seed}.json"
@@ -131,6 +153,7 @@ def main():
         # so a disconnect loses one seed at most. The smoke run saves nothing there.
         if not args.smoke and storage.download(key, path):
             results.append(json.loads(path.read_text()))
+            print(f"seed {seed}: already finished and saved in the bucket, skipped.")
             continue
         # ponytail: a seed restarts from task 0 after a disconnect.
         # Save weights at each task boundary when one seed takes too long to redo.
@@ -140,9 +163,16 @@ def main():
         if not args.smoke:
             storage.upload(path, key)
         results.append(result)
+        best = max(r["fresh"] - r["warm"] for r in result["rows"])
+        print(f"seed {seed} done: largest gap {best:+.1f}. "
+              f"{'PASSED' if result['passed'] else 'Not passed'}, "
+              f"a seed needs a gap of {cfg['gap_points']} or more.\n", flush=True)
 
     n_pass = sum(r["passed"] for r in results)
-    print(f"{n_pass} of {len(results)} seeds passed. The gate needs 8 of 10.")
+    print(f"Final: {n_pass} of {len(results)} seeds passed. The gate needs 8 of 10.")
+    print("Gate passed: the network loses learning ability here, so the project can go on."
+          if n_pass >= 8 else
+          "Gate not passed: the network keeps its learning ability on this stream.")
 
 
 if __name__ == "__main__":
