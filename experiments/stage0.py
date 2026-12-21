@@ -28,11 +28,18 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pu import storage
-from pu.data import load_fashion_mnist, split
-from pu.model import init_linear, make_mlp
+from pu.data import load_cifar10, load_fashion_mnist, split
+from pu.model import init_linear, make_cnn, make_mlp
 from pu.rng import gen
 from pu.stream import make_schedule, picture_labels, volatile_classes
 from pu.train import accuracy, dead_units, probe, train, weight_size
+
+# A tier is one pair of data set and model. The config picks it with "tier".
+# No "tier" in the config means tier S, so old configs keep their meaning.
+TIERS = {
+    "S": ("FashionMNIST, small fully connected network", load_fashion_mnist, make_mlp),
+    "M": ("CIFAR-10, small CNN", load_cifar10, make_cnn),
+}
 
 
 # Printed once at the start of a run, so the lines after it can be read alone.
@@ -97,8 +104,10 @@ def run_seed(x, y, seed, cfg, device):
     # Harder stream: every volatile picture gets its own random label.
     per_picture = cfg.get("volatile_labels") == "per_picture"
 
+    make_model = TIERS[cfg.get("tier", "S")][2]
+
     # Training starts fresh. The same Adam is kept across all tasks.
-    model = make_mlp(gen(seed, "init")).to(device)
+    model = make_model(gen(seed, "init")).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
 
     rows = []
@@ -122,7 +131,7 @@ def run_seed(x, y, seed, cfg, device):
         row = {
             "task": task,
             "warm": p(model),
-            "fresh": p(make_mlp(gen(seed, task, "fresh")).to(device)),
+            "fresh": p(make_model(gen(seed, task, "fresh")).to(device)),
             "headreset": p(head),
             # Training accuracy on the volatile pictures at the end of this task.
             "memorized": accuracy(model, x_tr[vol_tr], task_labels[vol_tr]),
@@ -192,7 +201,8 @@ def main():
         # Upload the config before any training. A missing or read-only key
         # then fails here, in the first seconds, and not after the first seed.
         storage.upload(args.config, f"{prefix}/config.json")
-    x, y = load_fashion_mnist(ROOT / "data")
+    tier_text, load_data, _ = TIERS[cfg.get("tier", "S")]
+    x, y = load_data(ROOT / "data")
 
     print(GUIDE.format(n=cfg["probe_epochs"], gap=cfg["gap_points"]))
     if cfg.get("volatile_labels") == "per_picture":
@@ -206,6 +216,7 @@ def main():
     }
     print(f"Machine: GPU {machine['gpu']}, torch {machine['torch']}, "
           f"CUDA {machine['cuda']}, Python {machine['python']}.")
+    print(f"Tier {cfg.get('tier', 'S')}: {tier_text}.")
     print(f"Running on: {device}. Seeds: {cfg['seeds']}. Tasks per seed: {cfg['n_tasks']}.")
 
     results = []

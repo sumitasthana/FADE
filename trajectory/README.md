@@ -43,7 +43,8 @@ Status words:
 | [F007](findings/F007_harder_stream_damages_deeper_layers_late.md) | 2026-12-18 | On the harder stream a new last layer stops being a full repair, but only late: first between task 9 and task 17. 8 of 10 seeds pass the two-rule gate. | 004 | Solid, confirmed by F009 | The harder stream works. The repair point must come late, so the stream may need more than 20 tasks. |
 | [F008](findings/F008_network_stops_fitting_random_labels.md) | 2026-12-18 | The network learns fewer random labels at every task: from a peak of 48 to 73 percent down to 22 to 32 percent, where 20 means guessing. | 004 | Solid as a pattern, reason unknown | "Memorized" may serve as a second, steadier measure of learning ability. |
 | [F009](findings/F009_deeper_damage_is_steady_with_thirty_tasks.md) | 2026-12-21 | With 30 tasks, 10 of 10 seeds pass. In tasks 20 to 29 both gate rules hold in 95 of 100 checks. At the end a new last layer gives almost no repair. | 005 | Solid | Stage 0 is done. Stage 1 uses the harder stream with 30 tasks. The repair point needs a decision. |
-| [F010](findings/F010_same_seed_differs_between_runs.md) | 2026-12-21 | The same seed gives different numbers in runs 004 and 005. The code is not the reason. | 004, 005 | Solid as an observation, reason unknown | Save the GPU name and library versions. Compare methods only inside one run. |
+| [F010](findings/F010_same_seed_differs_between_runs.md) | 2026-12-21 | The same seed gives different numbers in runs 004 and 005. The code is not the reason: run 006 repeats run 004 exactly. | 004, 005, 006 | Solid as an observation, reason unknown | Save the GPU name and library versions. Compare methods only inside one run. |
+| [F011](findings/F011_dead_units_and_weights_grow_stable_classes_stay.md) | 2026-12-21 | Inside the old network, dead units and weight size grow steadily in all layers. The accuracy on the stable classes stays near 85 percent to the end. | 006 | Tentative | The network is not broken as a whole. Candidate for the repair point: task 22. The timing differs a lot between seeds. |
 
 ## Findings by run
 
@@ -54,6 +55,7 @@ Status words:
 | 003 | `003_stage0_gate_probe1_tasks20` | F003, F004, F005, F006 |
 | 004 | `004_stage0_gate_randlabels_tasks20` | F007, F008, F010 |
 | 005 | `005_stage0_gate_randlabels_tasks30` | F009, F010 |
+| 006 | `006_stage0_health_randlabels_tasks30` | F010, F011 |
 
 ## Open questions
 
@@ -64,8 +66,10 @@ Status words:
 | Does a harder stream damage the deeper layers, so that a new last layer is not enough? | F006 | Answered by run 004: yes in 8 of 10 seeds, but late. See F007. |
 | Does the deeper damage keep growing after task 19, and do seeds 6 and 8 follow? | F007 | Answered by run 005: yes to both. See F009. |
 | Why does the network learn fewer random labels at every task? | F008 | Log weight size and the share of dead units at every task. |
-| Is the damage at the end total, so that no repair method can help? | F009 | Log the accuracy on the stable classes, the weight size and the share of dead units. Then try the repairs at more than one task. |
-| Why do runs 004 and 005 differ for the same seed? | F010 | Save the GPU name and the library versions with every result. |
+| Is the damage at the end total, so that no repair method can help? | F009 | Partly answered by run 006: the stable classes stay fine, so the damage is not total. See F011. Still open: can a repair help at task 29? |
+| Why do runs 004 and 005 differ for the same seed? | F010 | Likely another GPU model in run 005. Find out which GPU run 005 used. From run 006 on, the machine is saved. |
+| Do dead units in layer 3 cause the new last layer to stop helping, or do the two only happen together? | F011 | Wake up the dead units of layer 3 only, then test a new last layer again. |
+| How many units are dead in a brand new network, before any training? | F011 | Measure dead units once before task 0. |
 
 ## Words used here
 
@@ -75,5 +79,7 @@ Status words:
 - **Gap**: new network minus old network, in points of accuracy. A large gap means the old network learns worse.
 - **Last layer gap**: new network minus "new last layer" network, in points. A large value means a new last layer does not repair the loss.
 - **Memorized**: training accuracy on the volatile pictures with the random labels of the task just finished. 20 percent means guessing.
+- **Dead unit**: a unit that gives zero for every validation picture. It passes on no signal and cannot learn.
+- **Stable**: accuracy of the old network on unseen pictures of the stable classes.
 - **Test lesson**: the short training on the next task that we use to measure learning ability.
 - **Seed**: one full repeat of the experiment with different random numbers.

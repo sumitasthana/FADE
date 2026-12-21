@@ -15,6 +15,20 @@ def load_fashion_mnist(root="data"):
     return ds.data.float().div(255).flatten(1), ds.targets
 
 
+def load_cifar10(root="data"):
+    """Return all 50,000 CIFAR-10 training images and their classes.
+
+    Each image has the shape (3, 32, 32): 3 colours, 32 by 32 pixels, values in [0, 1].
+    Only the training file is read here, as for FashionMNIST.
+    """
+    import torchvision
+
+    ds = torchvision.datasets.CIFAR10(root, train=True, download=True)
+    # The file stores (height, width, colour). PyTorch wants the colour first.
+    x = torch.from_numpy(ds.data).permute(0, 3, 1, 2).float().div(255)
+    return x, torch.tensor(ds.targets)
+
+
 def split(x, y, seed, train_per_class, val_per_class):
     """Pick a class-balanced training subset and a separate validation split.
 

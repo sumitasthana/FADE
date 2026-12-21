@@ -28,7 +28,7 @@ def weight_size(model):
     The size is the root mean square: square all weights of the layer, take
     the mean, take the root. Large values mean the weights have grown.
     """
-    return [p.pow(2).mean().sqrt().item() for p in model.parameters() if p.dim() == 2]
+    return [p.pow(2).mean().sqrt().item() for p in model.parameters() if p.dim() >= 2]
 
 
 def dead_units(model, x):
@@ -36,13 +36,17 @@ def dead_units(model, x):
 
     A unit is dead when its output is zero for every picture in `x`.
     A dead unit passes on no signal and gets no update, so it cannot learn.
+    In a convolution layer one unit is one channel. It is dead when it is zero
+    for every picture and at every position.
     """
     shares = []
     with torch.no_grad():
         for layer in model:
             x = layer(x)
             if isinstance(layer, torch.nn.ReLU):
-                shares.append((x == 0).all(0).float().mean().item() * 100)
+                # Put the unit axis last, then make one row per picture and position.
+                flat = x.transpose(1, -1).reshape(-1, x.shape[1])
+                shares.append((flat == 0).all(0).float().mean().item() * 100)
     return shares
 
 

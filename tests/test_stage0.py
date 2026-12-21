@@ -4,7 +4,7 @@ import torch
 
 from experiments.stage0 import run_seed
 from pu.data import split
-from pu.model import make_mlp
+from pu.model import make_cnn, make_mlp
 from pu.rng import gen
 from pu.train import dead_units, probe
 
@@ -47,6 +47,24 @@ def test_dead_units_are_counted():
     with torch.no_grad():
         model[0].bias.fill_(-1000)
     assert dead_units(model, X)[0] == 100
+
+
+def test_dead_units_in_a_cnn_are_counted_per_channel():
+    x = torch.rand(8, 3, 32, 32, generator=gen("test-x-m"))
+    model = make_cnn(gen("test-model"))
+    shares = dead_units(model, x)
+    assert len(shares) == 3  # two convolution layers and one hidden linear layer
+    with torch.no_grad():
+        model[0].bias[:16].fill_(-1000)  # kills 16 of the 32 channels of layer 1
+    assert dead_units(model, x)[0] == 50
+
+
+def test_tier_m_runs_and_is_repeatable():
+    x = torch.rand(400, 3, 32, 32, generator=gen("test-x-m"))
+    cfg = CFG | {"tier": "M", "volatile_labels": "per_picture", "head_gap_points": 10}
+    first = run_seed(x, Y, 0, cfg, "cpu")
+    assert first == run_seed(x, Y, 0, cfg, "cpu")
+    assert len(first["rows"][0]["weight_size"]) == 4
 
 
 def test_gate_with_two_rules_needs_both():
