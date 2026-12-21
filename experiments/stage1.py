@@ -1,0 +1,269 @@
+"""Stage 1, tier S: which repair restores learning ability best, at equal weight change?
+
+For each seed we train one network on the harder stream up to the repair point.
+The network is damaged by then (see trajectory findings F009 and F011).
+Then we make copies of it and repair each copy with one method. A method is
+called an arm. Three arms come at several doses, where the dose is how far the
+weights moved. So arms can be compared at the same dose.
+For every copy we measure P: the test accuracy on the volatile classes after a
+short lesson on the NEXT task. The lesson is repeated a few times and averaged,
+because one lesson alone is noisy.
+
+Run:    python experiments/stage1.py --config configs/stage1_s_dose_point22.json
+Smoke:  python experiments/stage1.py --config configs/stage1_s_dose_point22.json --smoke
+"""
+
+import argparse
+import copy
+import json
+import platform
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import torch
+from torch.nn.utils import parameters_to_vector
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from pu import arms, storage
+from pu.data import load_fashion_mnist, split
+from pu.model import init_linear, make_mlp
+from pu.rng import gen
+from pu.stream import make_schedule, picture_labels, volatile_classes
+from pu.train import accuracy, dead_units, probe, train, weight_size
+
+# Plain names for the printed lines. The saved files use the short names on the left.
+NAMES = {
+    "nothing": "nothing",
+    "head": "new last layer",
+    "dead": "wake up dead units",
+    "shrink": "shrink weights",
+    "noise": "random noise",
+    "unlearn": "unlearning",
+}
+
+# Printed once at the start of a run, so the lines after it can be read alone.
+GUIDE = """
+How to read the lines below
+---------------------------
+Question: which repair gives a damaged network its learning ability back?
+For each seed we train one network for {tasks} tasks on the harder stream. It is
+damaged by then. We make copies and repair each copy in one way:
+  nothing            = no repair. This is the baseline.
+  new last layer     = only the last layer gets new random weights
+  wake up dead units = units that always give zero get new incoming weights
+  shrink weights     = every weight is multiplied by a number a little below 1
+  random noise       = random numbers are added to every weight
+  unlearning         = the network is pushed to forget the last task's labels
+The last three come at several doses. The dose is how far the weights moved.
+"change 10%" means the weights moved by 10 percent of their size.
+Arms with the same dose changed the network by the same amount.
+
+The numbers in each line:
+  P             = test accuracy after a short lesson ({n} epochs) on the next task,
+                  in percent, averaged over {r} repeats of the lesson. Higher is better.
+  gain          = P of this repair minus P of "nothing". Above 0: the repair helped.
+  stable        = accuracy on the classes whose labels never change, right after
+                  the repair. A drop means the repair damaged useful knowledge.
+  weights moved = the real dose of this repair
+A seed is one full repeat of the experiment with different random numbers.
+"""
+
+
+def run_seed(x, y, seed, cfg, device):
+    """Train to the repair point, apply every arm to a copy, and measure each copy."""
+    x_tr, y_tr, x_va, y_va = (
+        t.to(device) for t in split(x, y, seed, cfg["train_per_class"], cfg["val_per_class"])
+    )
+    point = cfg["point"]
+    # Two extra tasks in the schedule: the repair comes after task `point`,
+    # and the short lesson needs the task after it.
+    schedule = torch.tensor(make_schedule(seed, point + 2), device=device)
+    vol = torch.tensor(volatile_classes(seed), device=device)
+    is_vol = torch.isin(y_va, vol)
+    x_vol, y_vol = x_va[is_vol], y_va[is_vol]
+    x_stable, y_stable = x_va[~is_vol], y_va[~is_vol]
+    vol_tr = torch.isin(y_tr, vol)
+
+    # Training starts fresh. The same Adam is kept across all tasks, as in stage 0.
+    model = make_mlp(gen(seed, "init")).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+    for task in range(point + 1):
+        # Harder stream: every volatile picture gets its own random label.
+        task_labels = picture_labels(y_tr.cpu(), seed, task).to(device)
+        train(model, opt, x_tr, task_labels, cfg["epochs_per_task"], cfg["batch"],
+              gen(seed, task, "train"))
+        print(f"  seed {seed}: task {task} of {point} trained.", flush=True)
+    # `task_labels` now holds the labels of the last task. These are the old labels.
+    old = parameters_to_vector(model.parameters()).detach().clone()
+    nxt = schedule[point + 1]
+
+    def lessons(net):
+        # Repeat r uses the same batch order for every arm, so arms are compared fairly.
+        return [probe(net, x_tr, nxt[y_tr], x_vol, nxt[y_vol], cfg["probe_epochs"],
+                      cfg["batch"], cfg["lr"], gen(seed, "probe", r))
+                for r in range(cfg["probe_repeats"])]
+
+    units = []
+
+    def measure(arm, dose, net, **extra):
+        unit = {
+            "arm": arm,
+            "dose": dose,
+            "displacement": arms.displacement(net, old),
+            "p": lessons(net),
+            "stable": accuracy(net, x_stable, y_stable),
+            # How many old labels the network still gets right. 20 means guessing.
+            "memorized": accuracy(net, x_tr[vol_tr], task_labels[vol_tr]),
+            "weight_size": weight_size(net),
+            "dead_units": dead_units(net, x_va),
+        } | extra
+        units.append(unit)
+        base = sum(units[0]["p"]) / len(unit["p"])
+        mean = sum(unit["p"]) / len(unit["p"])
+        name = NAMES[arm] + (f", change {dose:.0%}" if dose else "")
+        note = "   (dose not reached)" if extra.get("reached") is False else ""
+        print(f"  seed {seed}, {name:<27} P {mean:5.1f}%   gain {mean - base:+5.1f}   "
+              f"stable {unit['stable']:4.1f}%   weights moved {unit['displacement']:5.1%}{note}",
+              flush=True)
+
+    # A brand new network gets the same lessons. It shows what full health looks like.
+    fresh = [probe(make_mlp(gen(seed, "fresh", r)).to(device), x_tr, nxt[y_tr], x_vol, nxt[y_vol],
+                   cfg["probe_epochs"], cfg["batch"], cfg["lr"], gen(seed, "probe", r))
+             for r in range(cfg["probe_repeats"])]
+    print(f"  seed {seed}, a brand new network for comparison: P {sum(fresh) / len(fresh):.1f}%")
+
+    # Every arm starts from its own copy of the same damaged network.
+    measure("nothing", None, model)
+
+    net = copy.deepcopy(model)
+    init_linear(net[-1], gen(seed, "head"))
+    measure("head", None, net)
+
+    net = copy.deepcopy(model)
+    # Dead units are looked for on the training pictures, not on the validation pictures.
+    n = arms.dead_reset(net, x_tr, gen(seed, "dead"))
+    measure("dead", None, net, units_reset=n)
+
+    for dose in cfg["doses"]:
+        net = copy.deepcopy(model)
+        arms.shrink(net, dose)
+        measure("shrink", dose, net)
+
+        net = copy.deepcopy(model)
+        arms.add_noise(net, dose, gen(seed, "noise", dose))
+        measure("noise", dose, net)
+
+        net = copy.deepcopy(model)
+        steps, reached = arms.unlearn(
+            net, x_tr[vol_tr], task_labels[vol_tr], x_tr[~vol_tr], y_tr[~vol_tr], vol, dose,
+            cfg["lr"], cfg["batch"], cfg["unlearn_max_steps"], gen(seed, "unlearn", dose))
+        measure("unlearn", dose, net, steps=steps, reached=reached)
+
+    # The arms must not have changed the damaged network itself.
+    assert arms.displacement(model, old) == 0
+    return {"seed": seed, "point": point, "volatile_classes": volatile_classes(seed),
+            "fresh": fresh, "units": units}
+
+
+def summary(results):
+    """Return the lines of the final table: one line per arm and dose, averaged over seeds."""
+    lines = [f"{'repair':<29}{'P':>7}{'gain':>8}{'seeds with gain above 0':>26}{'stable':>9}"]
+    for i, unit in enumerate(results[0]["units"]):
+        p = [sum(r["units"][i]["p"]) / len(unit["p"]) for r in results]
+        base = [sum(r["units"][0]["p"]) / len(unit["p"]) for r in results]
+        gains = [a - b for a, b in zip(p, base)]
+        stable = sum(r["units"][i]["stable"] for r in results) / len(results)
+        name = NAMES[unit["arm"]] + (f", change {unit['dose']:.0%}" if unit["dose"] else "")
+        lines.append(f"{name:<29}{sum(p) / len(p):>6.1f}%{sum(gains) / len(gains):>+8.1f}"
+                     f"{sum(g > 0 for g in gains):>19} of {len(gains):<4}{stable:>8.1f}%")
+    fresh = sum(sum(r["fresh"]) / len(r["fresh"]) for r in results) / len(results)
+    lines.append(f"{'a brand new network':<29}{fresh:>6.1f}%")
+    return lines
+
+
+def git(*args):
+    """Run one git command in the repo and return what it prints."""
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+
+def main():
+    # ponytail: main() repeats the frame of experiments/stage0.py (config, bucket, skip finished seeds).
+    # Move the shared part into pu/ when a third entry script needs it.
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--smoke", action="store_true", help="tiny run to check the code works")
+    args = parser.parse_args()
+
+    cfg = json.loads(Path(args.config).read_text())
+    # Each config gets its own results folder, named after the config file.
+    name = Path(args.config).stem
+    out = ROOT / "results" / name
+    if args.smoke:
+        cfg.update(seeds=[0], point=1, epochs_per_task=1, probe_epochs=1, probe_repeats=2,
+                   doses=[0.1], unlearn_max_steps=20, train_per_class=20, val_per_class=20)
+        out = out / "smoke"
+    # This is a first look on dev seeds. Confirmation seeds wait for PREREG.md.
+    assert all(0 <= s <= 9 for s in cfg["seeds"]), "This run uses dev seeds 0 to 9 only"
+    out.mkdir(parents=True, exist_ok=True)
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    commit = git("rev-parse", "HEAD")
+    # The tag name when the code sits exactly on a tag, else a short commit hash.
+    version = git("describe", "--tags", "--always")
+    # Each code version gets its own folder in the bucket, so versions never mix.
+    prefix = f"fade/{version}/{name}"
+    if not args.smoke:
+        # On this machine the bucket settings live in .env. On Colab the notebook sets them.
+        storage.load_env(ROOT / ".env")
+        # Upload the config before any training, so a wrong key fails in the first seconds.
+        storage.upload(args.config, f"{prefix}/config.json")
+    x, y = load_fashion_mnist(ROOT / "data")
+
+    print(GUIDE.format(tasks=cfg["point"] + 1, n=cfg["probe_epochs"], r=cfg["probe_repeats"]))
+    # Saved with every seed, so two runs with different numbers can be compared.
+    machine = {
+        "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
+        "torch": torch.__version__,
+        "cuda": torch.version.cuda,
+        "python": platform.python_version(),
+    }
+    print(f"Machine: GPU {machine['gpu']}, torch {machine['torch']}, "
+          f"CUDA {machine['cuda']}, Python {machine['python']}.")
+    print(f"Running on: {device}. Seeds: {cfg['seeds']}. Repair after task {cfg['point']}. "
+          f"Doses: {cfg['doses']}.")
+
+    results = []
+    for seed in cfg["seeds"]:
+        path = out / f"seed{seed}.json"
+        key = f"{prefix}/seed{seed}.json"
+        # A seed already in the bucket is fetched and skipped,
+        # so a disconnect loses one seed at most. The smoke run saves nothing there.
+        if not args.smoke and storage.download(key, path):
+            results.append(json.loads(path.read_text()))
+            print(f"seed {seed}: already finished and saved in the bucket, skipped.")
+            continue
+        # ponytail: one result file per seed, not per seed and arm. All arms of a seed
+        # share the long training, so a restart redoes the whole seed.
+        start = time.time()
+        result = run_seed(x, y, seed, cfg, device) | {
+            "config": cfg, "commit": commit, "version": version,
+            "machine": machine, "minutes": round((time.time() - start) / 60, 1)}
+        path.write_text(json.dumps(result, indent=1))
+        if not args.smoke:
+            storage.upload(path, key)
+        results.append(result)
+        print(f"seed {seed} done in {result['minutes']} minutes.\n", flush=True)
+
+    print(f"Final table: averages over {len(results)} seeds.")
+    print("\n".join(summary(results)))
+    print("\nRead it like this: compare lines with the same change. If unlearning has a larger\n"
+          "gain than random noise and shrink weights at the same change, the direction of the\n"
+          "change matters, not only its size. This is a first look on dev seeds, not a final test.")
+
+
+if __name__ == "__main__":
+    main()
