@@ -27,7 +27,7 @@ import torch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pu import storage
+from pu import checkpoint, storage
 from pu.data import load_cifar10, load_fashion_mnist, split
 from pu.model import init_linear, make_cnn, make_mlp
 from pu.rng import gen
@@ -86,8 +86,27 @@ def row_passes(row, cfg):
             and (head is None or row["fresh"] - row["headreset"] >= head))
 
 
-def run_seed(x, y, seed, cfg, device):
-    """Run the stream for one seed and return its results as a dict."""
+# The gate passes when this many of the 10 dev seeds pass.
+SEEDS_NEEDED = 8
+
+
+def cannot_pass(results, cfg):
+    """Is the gate already lost, whatever the seeds that are still to run do?
+
+    Example with 10 seeds: after 3 seeds that did not pass, at most 7 can pass,
+    and the gate needs 8. More seeds would cost GPU time and not change the answer.
+    """
+    failed = sum(not r["passed"] for r in results)
+    return failed > len(cfg["seeds"]) - SEEDS_NEEDED
+
+
+def run_seed(x, y, seed, cfg, device, ckpt_path=None):
+    """Run the stream for one seed and return its results as a dict.
+
+    With `ckpt_path`, the network is saved in the bucket after every task, so
+    later experiments can start from any task without training again.
+    `ckpt_path` is the local file that is used on the way to the bucket.
+    """
     x_tr, y_tr, x_va, y_va = (
         t.to(device) for t in split(x, y, seed, cfg["train_per_class"], cfg["val_per_class"])
     )
@@ -118,6 +137,8 @@ def run_seed(x, y, seed, cfg, device):
             task_labels = schedule[task][y_tr]
         train(model, opt, x_tr, task_labels, cfg["epochs_per_task"], cfg["batch"],
               gen(seed, task, "train"))
+        if ckpt_path:
+            checkpoint.save(model, opt, cfg, seed, task, ckpt_path)
         # The short lesson always uses a normal task: one label per class.
         nxt = schedule[task + 1]
 
@@ -221,6 +242,13 @@ def main():
 
     results = []
     for seed in cfg["seeds"]:
+        # Early stop, only when the config asks for it with "stop_when_decided": true.
+        # It stops only for a lost gate. It never stops early because results look good.
+        if cfg.get("stop_when_decided") and cannot_pass(results, cfg):
+            print(f"Stopped early after {len(results)} seeds: too many seeds did not pass, so "
+                  f"{SEEDS_NEEDED} of {len(cfg['seeds'])} can no longer be reached. "
+                  f"The other seeds were not run, to save GPU time.\n")
+            break
         path = out / f"seed{seed}.json"
         key = f"{prefix}/seed{seed}.json"
         # A seed already in the bucket is fetched and skipped,
@@ -232,7 +260,8 @@ def main():
         # ponytail: a seed restarts from task 0 after a disconnect.
         # Save weights at each task boundary when one seed takes too long to redo.
         start = time.time()
-        result = run_seed(x, y, seed, cfg, device) | {
+        # The smoke run saves no checkpoints.
+        result = run_seed(x, y, seed, cfg, device, None if args.smoke else out / "checkpoint.pt") | {
             "config": cfg, "commit": commit, "version": version,
             "machine": machine, "minutes": round((time.time() - start) / 60, 1)}
         path.write_text(json.dumps(result, indent=1))
@@ -246,7 +275,7 @@ def main():
     n_pass = sum(r["passed"] for r in results)
     print(f"Final: {n_pass} of {len(results)} seeds passed. The gate needs 8 of 10.")
     print("Gate passed: the network loses learning ability here, so the project can go on."
-          if n_pass >= 8 else
+          if n_pass >= SEEDS_NEEDED else
           "Gate not passed: the network keeps its learning ability on this stream.")
 
 

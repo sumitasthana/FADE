@@ -67,6 +67,16 @@ def test_tier_m_runs_and_is_repeatable():
     assert len(first["rows"][0]["weight_size"]) == 4
 
 
+def test_early_stop_only_when_the_gate_is_lost():
+    from experiments.stage0 import cannot_pass
+
+    cfg = {"seeds": list(range(10))}
+    passed, failed = {"passed": True}, {"passed": False}
+    assert not cannot_pass([failed, failed], cfg)  # 8 of 10 is still possible
+    assert cannot_pass([failed, passed, failed, failed], cfg)  # at most 7 can pass now
+    assert not cannot_pass([passed] * 9, cfg)  # a won gate never stops the run early
+
+
 def test_gate_with_two_rules_needs_both():
     from experiments.stage0 import row_passes
 

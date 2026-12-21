@@ -5,7 +5,7 @@ import torch
 from torch.nn.utils import parameters_to_vector
 
 from experiments.stage1 import run_seed, summary
-from pu import arms
+from pu import arms, checkpoint, storage
 from pu.model import make_mlp
 from pu.rng import gen
 from pu.train import dead_units
@@ -62,6 +62,42 @@ def test_dead_reset_changes_only_dead_units():
     assert not torch.equal(before["0.weight"][:100], after["0.weight"][:100])
     # Unit 200 of layer 1 was alive, so its weights stay.
     assert torch.equal(before["0.weight"][200], after["0.weight"][200])
+
+
+def test_checkpoints_are_reused_and_give_the_same_result(tmp_path, monkeypatch):
+    import shutil
+
+    # A folder plays the bucket, so the test needs no network.
+    bucket = tmp_path / "bucket"
+
+    def upload(path, key):
+        (bucket / key).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, bucket / key)
+
+    def download(key, path):
+        if not (bucket / key).exists():
+            return False
+        shutil.copy(bucket / key, path)
+        return True
+
+    monkeypatch.setattr(storage, "upload", upload)
+    monkeypatch.setattr(storage, "download", download)
+
+    first = run_seed(X, Y, 0, CFG, "cpu", tmp_path / "c.pt")
+    assert first == run_seed(X, Y, 0, CFG, "cpu")  # saving does not change the result
+    recipe = CFG | {"volatile_labels": "per_picture"}
+    assert (bucket / checkpoint.key(recipe, 0, 1)).exists()
+
+    # Second run: the stream must not be trained again. Only the short lessons train.
+    import experiments.stage1 as stage1
+    monkeypatch.setattr(stage1, "train", lambda *a, **k: pytest.fail("the stream was trained again"))
+    assert first == run_seed(X, Y, 0, CFG, "cpu", tmp_path / "c.pt")
+
+    # Another recipe or seed must not find these checkpoints.
+    assert checkpoint.key(recipe, 0, 1) != checkpoint.key(recipe | {"lr": 0.01}, 0, 1)
+    assert checkpoint.key(recipe, 0, 1) != checkpoint.key(recipe, 1, 1)
+    # A setting that only changes the measurement gives the same checkpoint.
+    assert checkpoint.key(recipe, 0, 1) == checkpoint.key(recipe | {"probe_epochs": 5}, 0, 1)
 
 
 def test_run_seed_is_repeatable_and_has_every_arm():

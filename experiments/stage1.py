@@ -28,7 +28,7 @@ from torch.nn.utils import parameters_to_vector
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pu import arms, storage
+from pu import arms, checkpoint, storage
 from pu.data import load_fashion_mnist, split
 from pu.model import init_linear, make_mlp
 from pu.rng import gen
@@ -73,8 +73,14 @@ A seed is one full repeat of the experiment with different random numbers.
 """
 
 
-def run_seed(x, y, seed, cfg, device):
-    """Train to the repair point, apply every arm to a copy, and measure each copy."""
+def run_seed(x, y, seed, cfg, device, ckpt_path=None):
+    """Train to the repair point, apply every arm to a copy, and measure each copy.
+
+    With `ckpt_path`, the training is not repeated when the bucket already has
+    the network for this seed. The newest saved task up to the repair point is
+    loaded, and only the tasks after it are trained. Each trained task is saved.
+    `ckpt_path` is the local file that is used on the way to and from the bucket.
+    """
     x_tr, y_tr, x_va, y_va = (
         t.to(device) for t in split(x, y, seed, cfg["train_per_class"], cfg["val_per_class"])
     )
@@ -91,13 +97,28 @@ def run_seed(x, y, seed, cfg, device):
     # Training starts fresh. The same Adam is kept across all tasks, as in stage 0.
     model = make_mlp(gen(seed, "init")).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
-    for task in range(point + 1):
+    # This script always uses the harder stream. The checkpoint recipe must say so,
+    # so that it matches the checkpoints of a stage 0 run on the same stream.
+    recipe = cfg | {"volatile_labels": "per_picture"}
+    first = 0
+    if ckpt_path:
+        # Look for a saved network, the repair point first, then earlier tasks.
+        for task in range(point, -1, -1):
+            if checkpoint.load(model, opt, recipe, seed, task, ckpt_path):
+                print(f"  seed {seed}: loaded the saved network after task {task}. "
+                      f"Tasks 0 to {task} are not trained again.", flush=True)
+                first = task + 1
+                break
+    for task in range(first, point + 1):
         # Harder stream: every volatile picture gets its own random label.
         task_labels = picture_labels(y_tr.cpu(), seed, task).to(device)
         train(model, opt, x_tr, task_labels, cfg["epochs_per_task"], cfg["batch"],
               gen(seed, task, "train"))
+        if ckpt_path:
+            checkpoint.save(model, opt, recipe, seed, task, ckpt_path)
         print(f"  seed {seed}: task {task} of {point} trained.", flush=True)
-    # `task_labels` now holds the labels of the last task. These are the old labels.
+    # The labels of the last task. These are the old labels that unlearning works on.
+    task_labels = picture_labels(y_tr.cpu(), seed, point).to(device)
     old = parameters_to_vector(model.parameters()).detach().clone()
     nxt = schedule[point + 1]
 
@@ -196,9 +217,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--smoke", action="store_true", help="tiny run to check the code works")
+    parser.add_argument("--first-seeds", type=int, metavar="N",
+                        help="run only the first N seeds of the config, to look before paying for all")
     args = parser.parse_args()
 
     cfg = json.loads(Path(args.config).read_text())
+    if args.first_seeds:
+        # The same command without --first-seeds runs the other seeds later.
+        # Finished seeds are in the bucket and are skipped, so nothing is paid twice.
+        cfg["seeds"] = cfg["seeds"][:args.first_seeds]
     # Each config gets its own results folder, named after the config file.
     name = Path(args.config).stem
     out = ROOT / "results" / name
@@ -249,7 +276,8 @@ def main():
         # ponytail: one result file per seed, not per seed and arm. All arms of a seed
         # share the long training, so a restart redoes the whole seed.
         start = time.time()
-        result = run_seed(x, y, seed, cfg, device) | {
+        # The smoke run saves and loads no checkpoints.
+        result = run_seed(x, y, seed, cfg, device, None if args.smoke else out / "checkpoint.pt") | {
             "config": cfg, "commit": commit, "version": version,
             "machine": machine, "minutes": round((time.time() - start) / 60, 1)}
         path.write_text(json.dumps(result, indent=1))
