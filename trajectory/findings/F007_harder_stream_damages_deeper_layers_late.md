@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-18
 - **Runs:** 004
-- **Status:** Tentative
+- **Status:** Solid, confirmed by run 005. See F009.
 
 ## What we saw
 

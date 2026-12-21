@@ -6,7 +6,7 @@ from experiments.stage0 import run_seed
 from pu.data import split
 from pu.model import make_mlp
 from pu.rng import gen
-from pu.train import probe
+from pu.train import dead_units, probe
 
 # Small random data, so the tests need no download and run in seconds.
 X = torch.rand(400, 784, generator=gen("test-x"))
@@ -36,6 +36,17 @@ def test_run_seed_is_repeatable():
     second = run_seed(X, Y, 0, CFG, "cpu")
     assert first == second
     assert len(first["rows"]) == 2
+
+    assert {"stable", "weight_size", "dead_units"} <= set(first["rows"][0])
+
+
+def test_dead_units_are_counted():
+    model = make_mlp(gen("test-model"))
+    assert dead_units(model, X)[0] < 50
+    # A large negative bias makes every unit of the first layer give zero.
+    with torch.no_grad():
+        model[0].bias.fill_(-1000)
+    assert dead_units(model, X)[0] == 100
 
 
 def test_gate_with_two_rules_needs_both():

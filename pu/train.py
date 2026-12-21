@@ -22,6 +22,30 @@ def accuracy(model, x, labels):
         return (model(x).argmax(1) == labels).float().mean().item() * 100
 
 
+def weight_size(model):
+    """Return the typical size of the weights of each layer, first layer first.
+
+    The size is the root mean square: square all weights of the layer, take
+    the mean, take the root. Large values mean the weights have grown.
+    """
+    return [p.pow(2).mean().sqrt().item() for p in model.parameters() if p.dim() == 2]
+
+
+def dead_units(model, x):
+    """Return the share of dead units in each hidden layer, in percent.
+
+    A unit is dead when its output is zero for every picture in `x`.
+    A dead unit passes on no signal and gets no update, so it cannot learn.
+    """
+    shares = []
+    with torch.no_grad():
+        for layer in model:
+            x = layer(x)
+            if isinstance(layer, torch.nn.ReLU):
+                shares.append((x == 0).all(0).float().mean().item() * 100)
+    return shares
+
+
 def probe(model, x, labels, x_val, labels_val, epochs, batch, lr, g):
     """Measure plasticity: how well can `model` learn a new task?
 

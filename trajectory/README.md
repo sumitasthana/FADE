@@ -40,8 +40,10 @@ Status words:
 | [F004](findings/F004_loss_starts_near_task_ten.md) | 2026-12-18 | The loss starts between task 9 and task 12 in every seed. Before that there is almost none. | 003 | Solid as a pattern, reason unknown | The repair point must move from task 5 to a point after the start of the loss. |
 | [F005](findings/F005_old_network_is_unsteady.md) | 2026-12-18 | After the loss starts, the old network is unsteady from task to task. It does not fall steadily. | 003 | Solid | The main measurement needs an average over several tasks or repeats. |
 | [F006](findings/F006_new_last_layer_repairs_all.md) | 2026-12-18 | A new last layer alone removes the loss at every task. The damage sits in the last layer. | 002, 003 | Solid | A last layer reset is a full repair here. The comparison of repair methods needs a decision before Stage 1. |
-| [F007](findings/F007_harder_stream_damages_deeper_layers_late.md) | 2026-12-18 | On the harder stream a new last layer stops being a full repair, but only late: first between task 9 and task 17. 8 of 10 seeds pass the two-rule gate. | 004 | Tentative | The harder stream works. The repair point must come late, so the stream may need more than 20 tasks. |
+| [F007](findings/F007_harder_stream_damages_deeper_layers_late.md) | 2026-12-18 | On the harder stream a new last layer stops being a full repair, but only late: first between task 9 and task 17. 8 of 10 seeds pass the two-rule gate. | 004 | Solid, confirmed by F009 | The harder stream works. The repair point must come late, so the stream may need more than 20 tasks. |
 | [F008](findings/F008_network_stops_fitting_random_labels.md) | 2026-12-18 | The network learns fewer random labels at every task: from a peak of 48 to 73 percent down to 22 to 32 percent, where 20 means guessing. | 004 | Solid as a pattern, reason unknown | "Memorized" may serve as a second, steadier measure of learning ability. |
+| [F009](findings/F009_deeper_damage_is_steady_with_thirty_tasks.md) | 2026-12-21 | With 30 tasks, 10 of 10 seeds pass. In tasks 20 to 29 both gate rules hold in 95 of 100 checks. At the end a new last layer gives almost no repair. | 005 | Solid | Stage 0 is done. Stage 1 uses the harder stream with 30 tasks. The repair point needs a decision. |
+| [F010](findings/F010_same_seed_differs_between_runs.md) | 2026-12-21 | The same seed gives different numbers in runs 004 and 005. The code is not the reason. | 004, 005 | Solid as an observation, reason unknown | Save the GPU name and library versions. Compare methods only inside one run. |
 
 ## Findings by run
 
@@ -50,7 +52,8 @@ Status words:
 | 001 | `001_stage0_gate_probe5` | F001 |
 | 002 | `002_stage0_gate_probe1` | F002, F006 |
 | 003 | `003_stage0_gate_probe1_tasks20` | F003, F004, F005, F006 |
-| 004 | `004_stage0_gate_randlabels_tasks20` | F007, F008 |
+| 004 | `004_stage0_gate_randlabels_tasks20` | F007, F008, F010 |
+| 005 | `005_stage0_gate_randlabels_tasks30` | F009, F010 |
 
 ## Open questions
 
@@ -59,8 +62,10 @@ Status words:
 | Why does the loss start near task 10 in every seed? | F004 | Log weight size and the size of the outputs at every task. |
 | Is the last layer damaged by large weights, or by something else? | F006 | Compare the last layer weights before and after the start of the loss. |
 | Does a harder stream damage the deeper layers, so that a new last layer is not enough? | F006 | Answered by run 004: yes in 8 of 10 seeds, but late. See F007. |
-| Does the deeper damage keep growing after task 19, and do seeds 6 and 8 follow? | F007 | Run the harder stream with 30 tasks. |
+| Does the deeper damage keep growing after task 19, and do seeds 6 and 8 follow? | F007 | Answered by run 005: yes to both. See F009. |
 | Why does the network learn fewer random labels at every task? | F008 | Log weight size and the share of dead units at every task. |
+| Is the damage at the end total, so that no repair method can help? | F009 | Log the accuracy on the stable classes, the weight size and the share of dead units. Then try the repairs at more than one task. |
+| Why do runs 004 and 005 differ for the same seed? | F010 | Save the GPU name and the library versions with every result. |
 
 ## Words used here
 

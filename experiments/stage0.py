@@ -16,8 +16,10 @@ Smoke:  python experiments/stage0.py --config configs/stage0.json --smoke
 import argparse
 import copy
 import json
+import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import torch
@@ -30,7 +32,7 @@ from pu.data import load_fashion_mnist, split
 from pu.model import init_linear, make_mlp
 from pu.rng import gen
 from pu.stream import make_schedule, picture_labels, volatile_classes
-from pu.train import accuracy, probe, train
+from pu.train import accuracy, dead_units, probe, train, weight_size
 
 
 # Printed once at the start of a run, so the lines after it can be read alone.
@@ -89,6 +91,8 @@ def run_seed(x, y, seed, cfg, device):
     vol = torch.tensor(volatile_classes(seed), device=device)
     is_vol = torch.isin(y_va, vol)
     x_vol, y_vol = x_va[is_vol], y_va[is_vol]
+    # Stable classes keep their own class number as label in every task.
+    x_stable, y_stable = x_va[~is_vol], y_va[~is_vol]
     vol_tr = torch.isin(y_tr, vol)
     # Harder stream: every volatile picture gets its own random label.
     per_picture = cfg.get("volatile_labels") == "per_picture"
@@ -122,6 +126,12 @@ def run_seed(x, y, seed, cfg, device):
             "headreset": p(head),
             # Training accuracy on the volatile pictures at the end of this task.
             "memorized": accuracy(model, x_tr[vol_tr], task_labels[vol_tr]),
+            # Health of the old network at the end of this task. Not printed, only saved.
+            # stable: accuracy on unseen pictures of the stable classes.
+            "stable": accuracy(model, x_stable, y_stable),
+            # One number per layer, first layer first. See pu/train.py.
+            "weight_size": weight_size(model),
+            "dead_units": dead_units(model, x_va),
         }
         rows.append(row)
         gap = row["fresh"] - row["warm"]
@@ -187,6 +197,15 @@ def main():
     print(GUIDE.format(n=cfg["probe_epochs"], gap=cfg["gap_points"]))
     if cfg.get("volatile_labels") == "per_picture":
         print(HARD_GUIDE.format(gap=cfg["gap_points"], head=cfg["head_gap_points"]))
+    # Saved with every seed, so two runs with different numbers can be compared.
+    machine = {
+        "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
+        "torch": torch.__version__,
+        "cuda": torch.version.cuda,
+        "python": platform.python_version(),
+    }
+    print(f"Machine: GPU {machine['gpu']}, torch {machine['torch']}, "
+          f"CUDA {machine['cuda']}, Python {machine['python']}.")
     print(f"Running on: {device}. Seeds: {cfg['seeds']}. Tasks per seed: {cfg['n_tasks']}.")
 
     results = []
@@ -201,8 +220,10 @@ def main():
             continue
         # ponytail: a seed restarts from task 0 after a disconnect.
         # Save weights at each task boundary when one seed takes too long to redo.
+        start = time.time()
         result = run_seed(x, y, seed, cfg, device) | {
-            "config": cfg, "commit": commit, "version": version}
+            "config": cfg, "commit": commit, "version": version,
+            "machine": machine, "minutes": round((time.time() - start) / 60, 1)}
         path.write_text(json.dumps(result, indent=1))
         if not args.smoke:
             storage.upload(path, key)
