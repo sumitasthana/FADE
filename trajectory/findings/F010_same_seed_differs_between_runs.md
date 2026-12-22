@@ -53,3 +53,9 @@ The machines of runs 004 and 005 were not recorded. The likely reason for the di
 
 - Save the GPU name and the library versions with every result file.
 - For Stage 1, all arms of one seed must run in one session. An arm is one of the methods that are compared.
+
+## Added on 2026-12-22, from run 009
+
+Run 009 trained the same stream as run 008 on another GPU (NVIDIA L4, run 008 used an A100), with the same library versions. The network after task 22 differs a lot per seed. P of the unrepaired network: seed 9 scores 66.0 in run 009 and 27.7 in run 008, seed 2 scores 41.2 and 21.8. The average is 46.4 against 38.3. The brand new network scores 80.3 in both.
+
+So the GPU model alone changes the trained network. This supports the guess about run 005. The order of the repairs is the same in both runs. From run 009 on, the trained networks are saved as checkpoints, so later runs start from the same network on any machine.
