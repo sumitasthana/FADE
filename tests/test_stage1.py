@@ -143,9 +143,44 @@ def test_run_seed_is_repeatable_and_has_every_arm():
     assert len(summary([first, first])) == 14  # header, 12 arms, the new network
 
 
+def test_control_arms_split_the_noise_and_reset_equal_numbers():
+    model, old = model_and_old()
+    with torch.no_grad():
+        model[0].bias[:100].fill_(-1000)  # 100 dead units in layer 1
+        old = parameters_to_vector(model.parameters()).detach().clone()
+    dead = arms.find_dead(model, X)
+    assert int(dead[0][1].sum()) >= 100
+
+    # The two parts of the noise add up to the whole noise arm.
+    on_dead = arms.incoming_mask(model, dead)
+    moved = []
+    for keep in (None, on_dead, 1 - on_dead):
+        net = copy.deepcopy(model)
+        arms.add_noise(net, 0.2, gen("test-noise"), keep)
+        moved.append(parameters_to_vector(net.parameters()).detach() - old)
+    assert torch.allclose(moved[0], moved[1] + moved[2], atol=1e-6)
+    assert moved[1][on_dead == 0].abs().sum() == 0  # nothing outside the dead units moved
+
+    # The same number of dead and of living units is picked, and they do not overlap.
+    some_dead, some_living = arms.pick_units(dead, gen("test-pick"))
+    for (_, is_dead), (_, d), (_, l) in zip(dead, some_dead, some_living):
+        assert d.sum() == l.sum()
+        assert not (d & ~is_dead).any() and not (l & is_dead).any()
+        assert (~is_dead & ~l).any()  # some living units stay untouched
+
+    cfg = CFG | {"doses": [0.1], "control_noise_dose": 0.1}
+    result = run_seed(X, Y, 0, cfg, "cpu")
+    last = result["units"][-4:]
+    assert [u["arm"] for u in last] == ["dead_some", "living_some", "noise_dead", "noise_living"]
+    assert last[0]["units_reset"] == last[1]["units_reset"]
+    whole = next(u for u in result["units"] if u["arm"] == "noise")["displacement"]
+    assert last[2]["displacement"] ** 2 + last[3]["displacement"] ** 2 == pytest.approx(whole ** 2, rel=1e-3)
+    assert len(summary([result])) == 2 + len(result["units"])
+
+
 def test_run_seed_works_on_tier_m():
     pictures = torch.rand(400, 3, 32, 32, generator=gen("test-pictures"))
-    cfg = CFG | {"tier": "M", "doses": [0.1]}
+    cfg = CFG | {"tier": "M", "doses": [0.1], "control_noise_dose": 0.1}
     first = run_seed(pictures, Y, 0, cfg, "cpu")
     assert first == run_seed(pictures, Y, 0, cfg, "cpu")
-    assert len(first["units"]) == 8
+    assert len(first["units"]) == 12

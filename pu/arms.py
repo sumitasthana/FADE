@@ -41,11 +41,14 @@ def shrink(model, dose):
             p.mul_(1 - dose)
 
 
-def add_noise(model, dose, g):
+def add_noise(model, dose, g, keep=None):
     """Add random noise to every weight, with total size `dose`.
 
     This arm has the same dose as the others but no purpose. It shows what a
     change of this size does by itself.
+    `keep` is a vector with one number per weight, 1 or 0. With it, the same
+    noise is made first, and then only the part on the weights marked 1 is kept.
+    So the real dose is smaller than `dose`.
     """
     old = parameters_to_vector(model.parameters()).detach().clone()
     with torch.no_grad():
@@ -53,37 +56,91 @@ def add_noise(model, dose, g):
             # Drawn on the CPU from `g`, so the noise does not depend on the machine.
             p.add_(torch.randn(p.shape, generator=g).to(p.device))
     set_dose(model, old, dose)
+    if keep is not None:
+        with torch.no_grad():
+            delta = parameters_to_vector(model.parameters()) - old
+            vector_to_parameters(old + delta * keep, model.parameters())
 
 
-def dead_reset(model, x, g, silent=False):
-    """Give new incoming weights to every dead unit. Return how many units were reset.
+def find_dead(model, x):
+    """Return the dead units of every hidden layer, as a list of (layer number, dead).
 
     A unit is dead when its output is zero for every picture in `x`.
-    Only the weights that lead into a dead unit change. All other weights stay.
-    With `silent`, the weights that lead OUT of each dead unit are also set to
-    zero. A woken unit then sends nothing to the next layer at first, so the
-    answers of the network stay as they were. Training can raise these weights again.
+    `dead` has one True or False per unit. The layer number is the place in
+    `model` of the layer whose weights lead INTO these units.
     """
-    # Find the dead units first, on the network as it is now.
     found = []
     with torch.no_grad():
         for i, layer in enumerate(model):
             x = layer(x)
             if isinstance(layer, nn.ReLU):
                 flat = x.transpose(1, -1).reshape(-1, x.shape[1])
-                # The next layer with weights is the one these units send their signal to.
-                nxt = next(m for m in model[i + 1:] if hasattr(m, "weight"))
-                found.append((model[i - 1], (flat == 0).all(0), nxt))
-        for layer, dead, nxt in found:
+                found.append((i - 1, (flat == 0).all(0)))
+    return found
+
+
+def reset_units(model, units, g, silent=False):
+    """Give new incoming weights to the marked units. Return how many units were reset.
+
+    `units` is a list of (layer number, marks) as made by `find_dead`.
+    Only the weights that lead into a marked unit change. All other weights stay.
+    With `silent`, the weights that lead OUT of each marked unit are also set to
+    zero. The unit then sends nothing to the next layer at first. For a dead unit
+    this means that the answers of the network stay as they were. Training can
+    raise these weights again.
+    """
+    with torch.no_grad():
+        for i, marks in units:
+            layer = model[i]
             new = copy.deepcopy(layer)
             init_linear(new, g)
-            layer.weight[dead] = new.weight[dead]
-            layer.bias[dead] = new.bias[dead]
+            layer.weight[marks] = new.weight[marks]
+            layer.bias[marks] = new.bias[marks]
             if silent:
+                # The next layer with weights is the one these units send their signal to.
+                nxt = next(m for m in model[i + 1:] if hasattr(m, "weight"))
                 # After a conv layer the picture is flattened, so one channel
                 # feeds several inputs in a row of the next layer. Mark them all.
-                nxt.weight[:, dead.repeat_interleave(nxt.weight.shape[1] // len(dead))] = 0
-    return sum(int(dead.sum()) for _, dead, _ in found)
+                nxt.weight[:, marks.repeat_interleave(nxt.weight.shape[1] // len(marks))] = 0
+    return sum(int(marks.sum()) for _, marks in units)
+
+
+def dead_reset(model, x, g, silent=False):
+    """Give new incoming weights to every dead unit. Return how many units were reset."""
+    return reset_units(model, find_dead(model, x), g, silent)
+
+
+def pick_units(dead_units, g):
+    """Pick the same number of dead and of living units in every layer, at random.
+
+    Return (some dead units, some living units), both in the form of `find_dead`.
+    In each layer the number is the number of dead units, but at most half of
+    the living units, so that a layer always keeps living units that are not touched.
+    """
+    some_dead, some_living = [], []
+    for i, dead in dead_units:
+        k = min(int(dead.sum()), int((~dead).sum()) // 2)
+        for marks, out in ((dead, some_dead), (~dead, some_living)):
+            places = marks.nonzero().flatten()
+            # Drawn on the CPU from `g`, so the choice does not depend on the machine.
+            chosen = places[torch.randperm(len(places), generator=g)[:k].to(places.device)]
+            picked = torch.zeros_like(marks)
+            picked[chosen] = True
+            out.append((i, picked))
+    return some_dead, some_living
+
+
+def incoming_mask(model, units):
+    """Return a vector with one number per weight: 1 for the weights and biases
+    that lead into a marked unit, 0 for all others."""
+    marked = copy.deepcopy(model)
+    with torch.no_grad():
+        for p in marked.parameters():
+            p.zero_()
+        for i, marks in units:
+            marked[i].weight[marks] = 1
+            marked[i].bias[marks] = 1
+    return parameters_to_vector(marked.parameters()).detach()
 
 
 def unlearn(model, x_vol, old_labels, x_stable, y_stable, vol, dose, lr, batch, max_steps, g,

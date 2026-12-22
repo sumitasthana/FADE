@@ -47,6 +47,10 @@ NAMES = {
     "noise": "random noise",
     "unlearn": "unlearning",
     "unlearn_soft": "soft unlearning",
+    "dead_some": "wake up some dead units",
+    "living_some": "reset living units",
+    "noise_dead": "noise on dead",
+    "noise_living": "noise on living",
 }
 
 # Printed once at the start of a run, so the lines after it can be read alone.
@@ -79,6 +83,22 @@ The numbers in each line:
                   the repair. A drop means the repair damaged useful knowledge.
   weights moved = the real dose of this repair
 A seed is one full repeat of the experiment with different random numbers.
+"""
+
+# Printed after GUIDE when the config asks for the control arms.
+CONTROL_GUIDE = """This run also has four control arms
+-----------------------------------
+They test if the dead units are what matters, or if any change to any units would do.
+  wake up some dead units = silent start, for a random part of the dead units only
+  reset living units      = the same reset for the SAME NUMBER of units, but
+                            chosen at random among the units that still work
+Compare these two lines. If only the first one helps, the dead units matter.
+  noise on dead           = the random noise of "change {d:.0%}", but kept only on the
+                            weights that lead into dead units
+  noise on living         = the same noise, kept only on all other weights
+The two parts together are exactly the "random noise, change {d:.0%}" arm.
+Compare these two lines to see which part of the noise does the repair.
+For these two, "weights moved" is smaller than {d:.0%}, since only a part of the noise is kept.
 """
 
 
@@ -205,6 +225,23 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
             soft=True)
         measure("unlearn_soft", dose, net, steps=steps, reached=reached)
 
+    if "control_noise_dose" in cfg:
+        # Control arms: is it the dead units that matter, or would any units do?
+        dead = arms.find_dead(model, x_tr)
+        some_dead, some_living = arms.pick_units(dead, gen(seed, "pick"))
+        for arm, picked in (("dead_some", some_dead), ("living_some", some_living)):
+            net = copy.deepcopy(model)
+            n = arms.reset_units(net, picked, gen(seed, "dead"), silent=True)
+            measure(arm, None, net, units_reset=n)
+
+        # The noise arm of this dose, cut into two parts. Same random numbers as that arm.
+        dose = cfg["control_noise_dose"]
+        on_dead = arms.incoming_mask(model, dead)
+        for arm, keep in (("noise_dead", on_dead), ("noise_living", 1 - on_dead)):
+            net = copy.deepcopy(model)
+            arms.add_noise(net, dose, gen(seed, "noise", dose), keep)
+            measure(arm, dose, net)
+
     # The arms must not have changed the damaged network itself.
     assert arms.displacement(model, old) == 0
     return {"seed": seed, "point": point, "volatile_classes": volatile_classes(seed),
@@ -253,6 +290,8 @@ def main():
     if args.smoke:
         cfg.update(seeds=[0], point=1, epochs_per_task=1, probe_epochs=1, probe_repeats=2,
                    doses=[0.1], unlearn_max_steps=20, train_per_class=20, val_per_class=20)
+        if "control_noise_dose" in cfg:
+            cfg["control_noise_dose"] = 0.1
         out = out / "smoke"
     # This is a first look on dev seeds. Confirmation seeds wait for PREREG.md.
     assert all(0 <= s <= 9 for s in cfg["seeds"]), "This run uses dev seeds 0 to 9 only"
@@ -273,6 +312,8 @@ def main():
     x, y = load_data(ROOT / "data")
 
     print(GUIDE.format(tasks=cfg["point"] + 1, n=cfg["probe_epochs"], r=cfg["probe_repeats"]))
+    if "control_noise_dose" in cfg:
+        print(CONTROL_GUIDE.format(d=cfg["control_noise_dose"]))
     # Saved with every seed, so two runs with different numbers can be compared.
     machine = {
         "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
@@ -315,6 +356,11 @@ def main():
           "random noise and shrink weights there? Then compare the two \"wake up\" lines:\n"
           "does the silent start keep the gain and lose less on the stable classes?\n"
           "This is a first look on dev seeds, not a final test.")
+    if "control_noise_dose" in cfg:
+        print("\nControl arms: \"wake up some dead units\" and \"reset living units\" reset the same\n"
+              "number of units. If only the first helps, the dead units are what matters.\n"
+              "\"noise on dead\" and \"noise on living\" are the two parts of one noise arm.\n"
+              "The part with the larger gain is the part that does the repair.")
 
 
 if __name__ == "__main__":
