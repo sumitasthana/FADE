@@ -45,6 +45,9 @@ Status words:
 | [F009](findings/F009_deeper_damage_is_steady_with_thirty_tasks.md) | 2026-12-21 | With 30 tasks, 10 of 10 seeds pass. In tasks 20 to 29 both gate rules hold in 95 of 100 checks. At the end a new last layer gives almost no repair. | 005 | Solid | Stage 0 is done. Stage 1 uses the harder stream with 30 tasks. The repair point needs a decision. |
 | [F010](findings/F010_same_seed_differs_between_runs.md) | 2026-12-21 | The same seed gives different numbers in runs 004 and 005. The code is not the reason: run 006 repeats run 004 exactly. | 004, 005, 006 | Solid as an observation, reason unknown | Save the GPU name and library versions. Compare methods only inside one run. |
 | [F011](findings/F011_dead_units_and_weights_grow_stable_classes_stay.md) | 2026-12-21 | Inside the old network, dead units and weight size grow steadily in all layers. The accuracy on the stable classes stays near 85 percent to the end. | 006 | Tentative | The network is not broken as a whole. Candidate for the repair point: task 22. The timing differs a lot between seeds. |
+| [F012](findings/F012_unlearning_hurts_at_every_dose.md) | 2026-12-21 | At equal weight change, unlearning is the worst repair. It is worse than no repair at every dose on average, and it beats random noise in 0 of 40 seed pairs. | 008 | Solid as a measurement, tentative as an answer to claim C2 | Claim C2 has no support on this stream. It needs a stream with real memorizing, or a gentler unlearning method, for a fair test. |
+| [F013](findings/F013_waking_dead_units_or_noise_restores_learning.md) | 2026-12-21 | Waking up dead units brings the old network to 79.1, where a brand new network has 80.3. Random noise at a dose of 20% reaches 75.4. Noise works like a switch between 5% and 20%. | 008 | Solid for the dev seeds, reason speculative | The damage can be repaired at task 22. Dead units look like the main damage. The project question needs a new decision. |
+| [F014](findings/F014_tier_m_loses_learning_ability_and_memorizes_early.md) | 2026-12-21 | Tier M (CIFAR-10, small CNN) also loses learning ability: 9 of 10 seeds pass. In tasks 0 to 2 it memorizes 98 percent of the random labels, at task 29 only 25. | 007 | Tentative | Tier M can carry Stage 1. It has a window near task 9 where the network still knows labels and the damage is already deep. |
 
 ## Findings by run
 
@@ -56,6 +59,8 @@ Status words:
 | 004 | `004_stage0_gate_randlabels_tasks20` | F007, F008, F010 |
 | 005 | `005_stage0_gate_randlabels_tasks30` | F009, F010 |
 | 006 | `006_stage0_health_randlabels_tasks30` | F010, F011 |
+| 007 | no notebook, pod run | F014 |
+| 008 | `008_stage1_dose_point22` | F012, F013 |
 
 ## Open questions
 
@@ -70,6 +75,10 @@ Status words:
 | Why do runs 004 and 005 differ for the same seed? | F010 | Likely another GPU model in run 005. Find out which GPU run 005 used. From run 006 on, the machine is saved. |
 | Do dead units in layer 3 cause the new last layer to stop helping, or do the two only happen together? | F011 | Wake up the dead units of layer 3 only, then test a new last layer again. |
 | How many units are dead in a brand new network, before any training? | F011 | Measure dead units once before task 0. |
+| Is unlearning bad because there is nothing to forget, or because the method has no limit? | F012 | Try an unlearning method with a limit (push the outputs toward equal chances). Try a stream where the network memorizes the labels. |
+| Does random noise repair the network by waking up dead units? | F013 | Partly answered from the saved results of run 008: noise wakes units in layer 1 only, and shrinking wakes none. So dead units are not the whole damage. Still open: what else do noise and shrinking repair? |
+| Can we wake up dead units without losing stable accuracy? | F013 | Set the outgoing weights of each woken unit to zero. |
+| Does a repair last when training goes on after it? | F013 | Train on for some tasks after the repair and measure again. |
 
 ## Words used here
 
@@ -81,5 +90,8 @@ Status words:
 - **Memorized**: training accuracy on the volatile pictures with the random labels of the task just finished. 20 percent means guessing.
 - **Dead unit**: a unit that gives zero for every validation picture. It passes on no signal and cannot learn.
 - **Stable**: accuracy of the old network on unseen pictures of the stable classes.
+- **P**: accuracy on the volatile classes after the test lesson, in percent. Higher means better learning ability.
+- **Dose**: how far a repair moved the weights, as a share of their size.
+- **Gain**: P of a repair minus P of no repair, in points.
 - **Test lesson**: the short training on the next task that we use to measure learning ability.
 - **Seed**: one full repeat of the experiment with different random numbers.

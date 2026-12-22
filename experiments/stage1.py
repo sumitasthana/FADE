@@ -1,4 +1,4 @@
-"""Stage 1, tier S: which repair restores learning ability best, at equal weight change?
+"""Stage 1: which repair restores learning ability best, at equal weight change?
 
 For each seed we train one network on the harder stream up to the repair point.
 The network is damaged by then (see trajectory findings F009 and F011).
@@ -8,6 +8,7 @@ weights moved. So arms can be compared at the same dose.
 For every copy we measure P: the test accuracy on the volatile classes after a
 short lesson on the NEXT task. The lesson is repeated a few times and averaged,
 because one lesson alone is noisy.
+The config picks the data set and the network with "tier", as in stage 0.
 
 Run:    python experiments/stage1.py --config configs/stage1_s_dose_point22.json
 Smoke:  python experiments/stage1.py --config configs/stage1_s_dose_point22.json --smoke
@@ -29,8 +30,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from pu import arms, checkpoint, storage
-from pu.data import load_fashion_mnist, split
-from pu.model import init_linear, make_mlp
+from experiments.stage0 import TIERS
+from pu.data import split
+from pu.model import init_linear
 from pu.rng import gen
 from pu.stream import make_schedule, picture_labels, volatile_classes
 from pu.train import accuracy, dead_units, probe, train, weight_size
@@ -40,9 +42,11 @@ NAMES = {
     "nothing": "nothing",
     "head": "new last layer",
     "dead": "wake up dead units",
+    "dead_silent": "wake up, silent start",
     "shrink": "shrink weights",
     "noise": "random noise",
     "unlearn": "unlearning",
+    "unlearn_soft": "soft unlearning",
 }
 
 # Printed once at the start of a run, so the lines after it can be read alone.
@@ -55,10 +59,15 @@ damaged by then. We make copies and repair each copy in one way:
   nothing            = no repair. This is the baseline.
   new last layer     = only the last layer gets new random weights
   wake up dead units = units that always give zero get new incoming weights
+  wake up, silent start = the same, and the woken units send nothing to the next
+                       layer at first, so they do not disturb the network
   shrink weights     = every weight is multiplied by a number a little below 1
   random noise       = random numbers are added to every weight
-  unlearning         = the network is pushed to forget the last task's labels
-The last three come at several doses. The dose is how far the weights moved.
+  unlearning         = the network is pushed away from the last task's labels,
+                       with no limit. It can end up worse than guessing.
+  soft unlearning    = the network is pushed only as far as guessing on the
+                       last task's labels, and no further
+The last four come at several doses. The dose is how far the weights moved.
 "change 10%" means the weights moved by 10 percent of their size.
 Arms with the same dose changed the network by the same amount.
 
@@ -93,9 +102,10 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
     x_vol, y_vol = x_va[is_vol], y_va[is_vol]
     x_stable, y_stable = x_va[~is_vol], y_va[~is_vol]
     vol_tr = torch.isin(y_tr, vol)
+    make_model = TIERS[cfg.get("tier", "S")][2]
 
     # Training starts fresh. The same Adam is kept across all tasks, as in stage 0.
-    model = make_mlp(gen(seed, "init")).to(device)
+    model = make_model(gen(seed, "init")).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
     # This script always uses the harder stream. The checkpoint recipe must say so,
     # so that it matches the checkpoints of a stage 0 run on the same stream.
@@ -147,12 +157,12 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
         mean = sum(unit["p"]) / len(unit["p"])
         name = NAMES[arm] + (f", change {dose:.0%}" if dose else "")
         note = "   (dose not reached)" if extra.get("reached") is False else ""
-        print(f"  seed {seed}, {name:<27} P {mean:5.1f}%   gain {mean - base:+5.1f}   "
+        print(f"  seed {seed}, {name:<28} P {mean:5.1f}%   gain {mean - base:+5.1f}   "
               f"stable {unit['stable']:4.1f}%   weights moved {unit['displacement']:5.1%}{note}",
               flush=True)
 
     # A brand new network gets the same lessons. It shows what full health looks like.
-    fresh = [probe(make_mlp(gen(seed, "fresh", r)).to(device), x_tr, nxt[y_tr], x_vol, nxt[y_vol],
+    fresh = [probe(make_model(gen(seed, "fresh", r)).to(device), x_tr, nxt[y_tr], x_vol, nxt[y_vol],
                    cfg["probe_epochs"], cfg["batch"], cfg["lr"], gen(seed, "probe", r))
              for r in range(cfg["probe_repeats"])]
     print(f"  seed {seed}, a brand new network for comparison: P {sum(fresh) / len(fresh):.1f}%")
@@ -169,6 +179,10 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
     n = arms.dead_reset(net, x_tr, gen(seed, "dead"))
     measure("dead", None, net, units_reset=n)
 
+    net = copy.deepcopy(model)
+    n = arms.dead_reset(net, x_tr, gen(seed, "dead"), silent=True)
+    measure("dead_silent", None, net, units_reset=n)
+
     for dose in cfg["doses"]:
         net = copy.deepcopy(model)
         arms.shrink(net, dose)
@@ -184,6 +198,13 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
             cfg["lr"], cfg["batch"], cfg["unlearn_max_steps"], gen(seed, "unlearn", dose))
         measure("unlearn", dose, net, steps=steps, reached=reached)
 
+        net = copy.deepcopy(model)
+        steps, reached = arms.unlearn(
+            net, x_tr[vol_tr], task_labels[vol_tr], x_tr[~vol_tr], y_tr[~vol_tr], vol, dose,
+            cfg["lr"], cfg["batch"], cfg["unlearn_max_steps"], gen(seed, "unlearn_soft", dose),
+            soft=True)
+        measure("unlearn_soft", dose, net, steps=steps, reached=reached)
+
     # The arms must not have changed the damaged network itself.
     assert arms.displacement(model, old) == 0
     return {"seed": seed, "point": point, "volatile_classes": volatile_classes(seed),
@@ -192,17 +213,17 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
 
 def summary(results):
     """Return the lines of the final table: one line per arm and dose, averaged over seeds."""
-    lines = [f"{'repair':<29}{'P':>7}{'gain':>8}{'seeds with gain above 0':>26}{'stable':>9}"]
+    lines = [f"{'repair':<30}{'P':>7}{'gain':>8}{'seeds with gain above 0':>26}{'stable':>9}"]
     for i, unit in enumerate(results[0]["units"]):
         p = [sum(r["units"][i]["p"]) / len(unit["p"]) for r in results]
         base = [sum(r["units"][0]["p"]) / len(unit["p"]) for r in results]
         gains = [a - b for a, b in zip(p, base)]
         stable = sum(r["units"][i]["stable"] for r in results) / len(results)
         name = NAMES[unit["arm"]] + (f", change {unit['dose']:.0%}" if unit["dose"] else "")
-        lines.append(f"{name:<29}{sum(p) / len(p):>6.1f}%{sum(gains) / len(gains):>+8.1f}"
+        lines.append(f"{name:<30}{sum(p) / len(p):>6.1f}%{sum(gains) / len(gains):>+8.1f}"
                      f"{sum(g > 0 for g in gains):>19} of {len(gains):<4}{stable:>8.1f}%")
     fresh = sum(sum(r["fresh"]) / len(r["fresh"]) for r in results) / len(results)
-    lines.append(f"{'a brand new network':<29}{fresh:>6.1f}%")
+    lines.append(f"{'a brand new network':<30}{fresh:>6.1f}%")
     return lines
 
 
@@ -248,7 +269,8 @@ def main():
         storage.load_env(ROOT / ".env")
         # Upload the config before any training, so a wrong key fails in the first seconds.
         storage.upload(args.config, f"{prefix}/config.json")
-    x, y = load_fashion_mnist(ROOT / "data")
+    tier_text, load_data, _ = TIERS[cfg.get("tier", "S")]
+    x, y = load_data(ROOT / "data")
 
     print(GUIDE.format(tasks=cfg["point"] + 1, n=cfg["probe_epochs"], r=cfg["probe_repeats"]))
     # Saved with every seed, so two runs with different numbers can be compared.
@@ -260,6 +282,7 @@ def main():
     }
     print(f"Machine: GPU {machine['gpu']}, torch {machine['torch']}, "
           f"CUDA {machine['cuda']}, Python {machine['python']}.")
+    print(f"Tier {cfg.get('tier', 'S')}: {tier_text}.")
     print(f"Running on: {device}. Seeds: {cfg['seeds']}. Repair after task {cfg['point']}. "
           f"Doses: {cfg['doses']}.")
 
@@ -288,9 +311,10 @@ def main():
 
     print(f"Final table: averages over {len(results)} seeds.")
     print("\n".join(summary(results)))
-    print("\nRead it like this: compare lines with the same change. If unlearning has a larger\n"
-          "gain than random noise and shrink weights at the same change, the direction of the\n"
-          "change matters, not only its size. This is a first look on dev seeds, not a final test.")
+    print("\nRead it like this: compare lines with the same change. Does soft unlearning beat\n"
+          "random noise and shrink weights there? Then compare the two \"wake up\" lines:\n"
+          "does the silent start keep the gain and lose less on the stable classes?\n"
+          "This is a first look on dev seeds, not a final test.")
 
 
 if __name__ == "__main__":

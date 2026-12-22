@@ -6,7 +6,7 @@ from torch.nn.utils import parameters_to_vector
 
 from experiments.stage1 import run_seed, summary
 from pu import arms, checkpoint, storage
-from pu.model import make_mlp
+from pu.model import make_cnn, make_mlp
 from pu.rng import gen
 from pu.train import dead_units
 
@@ -64,6 +64,35 @@ def test_dead_reset_changes_only_dead_units():
     assert torch.equal(before["0.weight"][200], after["0.weight"][200])
 
 
+def test_silent_wake_up_keeps_the_answers_of_the_network():
+    # Small random pictures in the shape of CIFAR-10, for the CNN.
+    pictures = torch.rand(40, 3, 32, 32, generator=gen("test-pictures"))
+    for model, x in [(make_mlp(gen("test-model")), X), (make_cnn(gen("test-model")), pictures)]:
+        with torch.no_grad():
+            model[0].bias[:10].fill_(-1000)  # kills the first 10 units or channels of layer 1
+        before = model(x)
+        weights = model[0].weight.clone()
+        n = arms.dead_reset(model, x, gen("test-dead"), silent=True)
+        assert n >= 10
+        assert not torch.equal(weights[:10], model[0].weight[:10])  # the dead units are new
+        assert torch.allclose(before, model(x), atol=1e-5)  # but nothing they send arrives yet
+
+
+def test_soft_unlearning_stops_at_guessing():
+    vol = torch.tensor([0, 1, 2, 3, 4])
+    is_vol = Y < 5
+    chances = lambda m: torch.softmax(m(X[is_vol])[:, vol], 1)
+
+    model, old = model_and_old()
+    with torch.no_grad():
+        model[-1].bias[0] += 5  # the network starts far from equal chances
+    far = (chances(model) - 0.2).abs().mean()
+    arms.unlearn(model, X[is_vol], Y[is_vol], X[~is_vol], Y[~is_vol], vol, 9.0, 1e-3, 16, 300,
+                 gen("test-unlearn"), soft=True)
+    # All five volatile chances moved toward 20 percent, which is guessing.
+    assert (chances(model) - 0.2).abs().mean() < far / 2
+
+
 def test_checkpoints_are_reused_and_give_the_same_result(tmp_path, monkeypatch):
     import shutil
 
@@ -104,11 +133,19 @@ def test_run_seed_is_repeatable_and_has_every_arm():
     first = run_seed(X, Y, 0, CFG, "cpu")
     assert first == run_seed(X, Y, 0, CFG, "cpu")
     got = [(u["arm"], u["dose"]) for u in first["units"]]
-    assert got == [("nothing", None), ("head", None), ("dead", None),
-                   ("shrink", 0.1), ("noise", 0.1), ("unlearn", 0.1),
-                   ("shrink", 0.2), ("noise", 0.2), ("unlearn", 0.2)]
+    assert got == [("nothing", None), ("head", None), ("dead", None), ("dead_silent", None),
+                   ("shrink", 0.1), ("noise", 0.1), ("unlearn", 0.1), ("unlearn_soft", 0.1),
+                   ("shrink", 0.2), ("noise", 0.2), ("unlearn", 0.2), ("unlearn_soft", 0.2)]
     assert first["units"][0]["displacement"] == 0
-    for unit in first["units"][3:]:
+    for unit in first["units"][4:]:
         if unit.get("reached", True):
             assert unit["displacement"] == pytest.approx(unit["dose"], abs=1e-4)
-    assert len(summary([first, first])) == 11  # header, 9 arms, the new network
+    assert len(summary([first, first])) == 14  # header, 12 arms, the new network
+
+
+def test_run_seed_works_on_tier_m():
+    pictures = torch.rand(400, 3, 32, 32, generator=gen("test-pictures"))
+    cfg = CFG | {"tier": "M", "doses": [0.1]}
+    first = run_seed(pictures, Y, 0, cfg, "cpu")
+    assert first == run_seed(pictures, Y, 0, cfg, "cpu")
+    assert len(first["units"]) == 8

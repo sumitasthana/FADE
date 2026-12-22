@@ -55,11 +55,14 @@ def add_noise(model, dose, g):
     set_dose(model, old, dose)
 
 
-def dead_reset(model, x, g):
+def dead_reset(model, x, g, silent=False):
     """Give new incoming weights to every dead unit. Return how many units were reset.
 
     A unit is dead when its output is zero for every picture in `x`.
     Only the weights that lead into a dead unit change. All other weights stay.
+    With `silent`, the weights that lead OUT of each dead unit are also set to
+    zero. A woken unit then sends nothing to the next layer at first, so the
+    answers of the network stay as they were. Training can raise these weights again.
     """
     # Find the dead units first, on the network as it is now.
     found = []
@@ -68,22 +71,32 @@ def dead_reset(model, x, g):
             x = layer(x)
             if isinstance(layer, nn.ReLU):
                 flat = x.transpose(1, -1).reshape(-1, x.shape[1])
-                found.append((model[i - 1], (flat == 0).all(0)))
-        for layer, dead in found:
+                # The next layer with weights is the one these units send their signal to.
+                nxt = next(m for m in model[i + 1:] if hasattr(m, "weight"))
+                found.append((model[i - 1], (flat == 0).all(0), nxt))
+        for layer, dead, nxt in found:
             new = copy.deepcopy(layer)
             init_linear(new, g)
             layer.weight[dead] = new.weight[dead]
             layer.bias[dead] = new.bias[dead]
-    return sum(int(dead.sum()) for _, dead in found)
+            if silent:
+                # After a conv layer the picture is flattened, so one channel
+                # feeds several inputs in a row of the next layer. Mark them all.
+                nxt.weight[:, dead.repeat_interleave(nxt.weight.shape[1] // len(dead))] = 0
+    return sum(int(dead.sum()) for _, dead, _ in found)
 
 
-def unlearn(model, x_vol, old_labels, x_stable, y_stable, vol, dose, lr, batch, max_steps, g):
+def unlearn(model, x_vol, old_labels, x_stable, y_stable, vol, dose, lr, batch, max_steps, g,
+            soft=False):
     """Make the network forget the old labels of the volatile pictures.
 
     Each step does two things at once:
       it RAISES the loss on the volatile pictures with their old labels, looking
       only at the five volatile outputs. This is the forgetting part.
       it LOWERS the loss on stable pictures, so that stable knowledge is kept.
+    With `soft`, the forgetting part has a limit: it pushes the five volatile
+    outputs toward equal chances, which is plain guessing, and no further.
+    Without it the network can end up worse than guessing (finding F012).
     It stops when the weights have moved by `dose`, and then sets the dose exactly.
     Return (steps used, reached). `reached` is False when `max_steps` ran out first.
     Then the weights are left where they are, with a smaller dose.
@@ -95,8 +108,10 @@ def unlearn(model, x_vol, old_labels, x_stable, y_stable, vol, dose, lr, batch, 
     for step in range(1, max_steps + 1):
         i = torch.randint(len(x_vol), (batch,), generator=g).to(x_vol.device)
         j = torch.randint(len(x_stable), (batch,), generator=g).to(x_vol.device)
-        loss = (-F.cross_entropy(model(x_vol[i])[:, vol], position[i])
-                + F.cross_entropy(model(x_stable[j]), y_stable[j]))
+        out = model(x_vol[i])[:, vol]
+        # Soft: the loss is lowest when all five chances are equal.
+        forget = -F.log_softmax(out, 1).mean() if soft else -F.cross_entropy(out, position[i])
+        loss = forget + F.cross_entropy(model(x_stable[j]), y_stable[j])
         opt.zero_grad()
         loss.backward()
         opt.step()
