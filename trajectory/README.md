@@ -52,6 +52,7 @@ Status words:
 | [F016](findings/F016_soft_unlearning_forgets_to_guessing_and_does_not_help.md) | 2026-12-22 | Soft unlearning brings the network to guessing on the old labels, as intended. Learning does not get better: gain -3.8 to -8.3. It stops by itself after a weight change of 2 to 4 percent. | 009 | Tentative | Second result against claim C2 on tier S. The fair test is run 010 on tier M at task 9. |
 | [F017](findings/F017_silent_wake_up_beats_a_new_network_on_tier_m.md) | 2026-12-22 | On tier M, waking up dead units brings the old network to 55, where a brand new network has 44. This holds in 10 of 10 seeds, after task 9 and after task 22. Shrinking helps little there. | 010 | Solid for the dev seeds | The wake up repair holds on a second tier. Open: does it last when training goes on? |
 | [F018](findings/F018_real_forgetting_does_not_restore_learning.md) | 2026-12-22 | On tier M after task 9 the network knows 44 percent of the old labels. Soft unlearning brings this to 24, and learning improves by about 1 point. The repair that forgets nothing gains 26.6. | 010 | Solid for the dev seeds, for the two methods tried | Claim C2 fails in the fair case too. The forgetting direction is closed for this stream. The project question needs to be rewritten. |
+| [F019](findings/F019_noise_repairs_through_dead_units_but_any_new_units_help.md) | 2026-12-22 | Noise repairs only through the weights that lead into dead units: that part gains +31.8, the rest -6.8. But resetting the same number of living units also gains +30.0, at a high cost for the stable classes. | 011 | Solid for the dev seeds on tier S | The network needs new units. Dead units are not special as a source of repair, only in cost. The claim about dead units needs new wording after run 012. |
 
 ## Findings by run
 
@@ -67,6 +68,7 @@ Status words:
 | 008 | `008_stage1_dose_point22` | F012, F013 |
 | 009 | `009_stage1_arms2_point22` | F010, F015, F016 |
 | 010 | no notebook, pod run | F017, F018 |
+| 011 | `011_stage1_controls_point22` | F019 |
 
 ## Open questions
 
@@ -82,10 +84,12 @@ Status words:
 | Do dead units in layer 3 cause the new last layer to stop helping, or do the two only happen together? | F011 | Wake up the dead units of layer 3 only, then test a new last layer again. |
 | How many units are dead in a brand new network, before any training? | F011 | Measure dead units once before task 0. |
 | Is unlearning bad because there is nothing to forget, or because the method has no limit? | F012 | Half answered by run 009: with a limit it harms much less, but it still does not help. See F016. Answered by run 010 on tier M at task 9: real forgetting gains about 1 point. See F018. |
-| Does random noise repair the network by waking up dead units? | F013 | Partly answered from the saved results of run 008: noise wakes units in layer 1 only, and shrinking wakes none. So dead units are not the whole damage. Still open: what else do noise and shrinking repair? |
+| Does random noise repair the network by waking up dead units? | F013 | Partly answered from the saved results of run 008: noise wakes units in layer 1 only, and shrinking wakes none. So dead units are not the whole damage. Answered for noise by run 011: its repair comes only from the weights into dead units. See F019. Still open: what does shrinking repair? |
 | Can we wake up dead units without losing stable accuracy? | F013 | Answered by run 009: yes. See F015. |
 | Does a repair last when training goes on after it? | F013, F015, F017 | Train on for some tasks after the repair and measure again. This is the main open question now. |
 | Does the repaired network still beat a brand new one when the test lesson is longer? | F017 | Repeat the measurement with a lesson of 5 epochs. The checkpoints make this cheap. |
+| How many new units does the network need to learn like a new one? | F019 | Wake up 10, 25, 50 and 100 percent of the dead units. No new training is needed. |
+| Have the old living units lost learning ability too? | F019 | Give the test lesson with the new units frozen, and with the old units frozen, and compare. |
 
 ## Words used here
 
