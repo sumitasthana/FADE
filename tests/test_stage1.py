@@ -8,7 +8,7 @@ from experiments.stage1 import run_seed, summary
 from pu import arms, checkpoint, storage
 from pu.model import make_cnn, make_mlp
 from pu.rng import gen
-from pu.train import dead_units
+from pu.train import dead_units, freeze, train
 
 # Small random data, so the tests need no download and run in seconds.
 X = torch.rand(400, 784, generator=gen("test-x"))
@@ -178,9 +178,57 @@ def test_control_arms_split_the_noise_and_reset_equal_numbers():
     assert len(summary([result])) == 2 + len(result["units"])
 
 
+def test_frozen_weights_do_not_change_in_the_lesson():
+    model, _ = model_and_old()
+    with torch.no_grad():
+        model[0].bias[:100].fill_(-1000)  # 100 dead units in layer 1
+    dead = arms.find_dead(model, X)
+    arms.reset_units(model, dead, gen("test-dead"), silent=True)
+    for part in ("new", "old", "head"):
+        masks = arms.learn_masks(model, dead, part)
+        trial = copy.deepcopy(model)
+        freeze(trial, masks)
+        train(trial, torch.optim.Adam(trial.parameters(), lr=1e-3), X, Y, 1, 16, gen("test-train"))
+        for before, after, mask in zip(model.parameters(), trial.parameters(), masks):
+            assert torch.equal(before[mask == 0], after[mask == 0])  # frozen: exactly the same
+            assert not torch.equal(before[mask == 1], after[mask == 1]) or mask.sum() == 0
+
+    # "new" and "old" split the hidden units, and the last layer learns in every case.
+    new, old_, head = (arms.learn_masks(model, dead, p) for p in ("new", "old", "head"))
+    for a, b in zip(new[:-2], old_[:-2]):
+        assert torch.equal(a + b, torch.ones_like(a))
+    assert all(m.sum() == 0 for m in head[:-2]) and all((m == 1).all() for m in head[-2:])
+
+
+def test_pick_share_picks_that_share_of_the_dead_units():
+    model, _ = model_and_old()
+    with torch.no_grad():
+        model[0].bias[:100].fill_(-1000)
+    dead = arms.find_dead(model, X)
+    for share in (0.1, 0.5, 1.0):
+        for (_, is_dead), (_, picked) in zip(dead, arms.pick_share(dead, share, gen("test-share"))):
+            assert int(picked.sum()) == round(share * int(is_dead.sum()))
+            assert not (picked & ~is_dead).any()
+
+
+def test_share_and_learn_arms_are_in_the_result():
+    cfg = CFG | {"doses": [], "wake_shares": [0.5, 1.0], "learn_parts": ["new", "old", "head"]}
+    result = run_seed(X, Y, 0, cfg, "cpu")
+    assert result == run_seed(X, Y, 0, cfg, "cpu")
+    got = [(u["arm"], u.get("share")) for u in result["units"]]
+    assert got == [("nothing", None), ("head", None), ("dead", None), ("dead_silent", None),
+                   ("dead_share", 0.5), ("dead_share", 1.0),
+                   ("learn_new", None), ("learn_old", None), ("learn_head", None)]
+    silent, full = result["units"][3], result["units"][5]
+    # Waking 100 percent of the dead units is the silent start again, with the same new weights.
+    assert full["p"] == silent["p"] and full["units_reset"] == silent["units_reset"]
+    assert len(summary([result])) == 2 + len(result["units"])
+
+
 def test_run_seed_works_on_tier_m():
     pictures = torch.rand(400, 3, 32, 32, generator=gen("test-pictures"))
-    cfg = CFG | {"tier": "M", "doses": [0.1], "control_noise_dose": 0.1}
+    cfg = CFG | {"tier": "M", "doses": [0.1], "control_noise_dose": 0.1, "wake_shares": [0.5],
+                 "learn_parts": ["new", "old", "head"]}
     first = run_seed(pictures, Y, 0, cfg, "cpu")
     assert first == run_seed(pictures, Y, 0, cfg, "cpu")
-    assert len(first["units"]) == 12
+    assert len(first["units"]) == 16

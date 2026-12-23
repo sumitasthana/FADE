@@ -130,6 +130,48 @@ def pick_units(dead_units, g):
     return some_dead, some_living
 
 
+def pick_share(dead_units, share, g):
+    """Pick a random share of the dead units in every layer, in the form of `find_dead`.
+
+    Example: share 0.25 and 40 dead units in a layer picks 10 of them.
+    """
+    out = []
+    for i, dead in dead_units:
+        places = dead.nonzero().flatten()
+        # Drawn on the CPU from `g`, so the choice does not depend on the machine.
+        chosen = places[torch.randperm(len(places), generator=g)[:round(share * len(places))].to(places.device)]
+        picked = torch.zeros_like(dead)
+        picked[chosen] = True
+        out.append((i, picked))
+    return out
+
+
+def learn_masks(model, new_units, part):
+    """Return which weights may change in the test lesson, for `train.freeze`.
+
+    A unit learns when its incoming weights change. `new_units` marks the units
+    that were just woken up, in the form of `find_dead`.
+      part "new":  only the new units learn
+      part "old":  only all other hidden units learn
+      part "head": no hidden unit learns
+    The last layer may change in all three cases. It reads the answer out of the
+    network, so without it a change in the units could not reach the output.
+    """
+    marked = dict(new_units)
+    last = max(i for i, layer in enumerate(model) if hasattr(layer, "weight"))
+    masks = []
+    for i, layer in enumerate(model):
+        for p in layer.parameters():
+            mask = torch.zeros_like(p)
+            if i == last:
+                mask += 1
+            elif part != "head":
+                # Weight and bias both have one row per unit.
+                mask[marked[i] if part == "new" else ~marked[i]] = 1
+            masks.append(mask)
+    return masks
+
+
 def incoming_mask(model, units):
     """Return a vector with one number per weight: 1 for the weights and biases
     that lead into a marked unit, 0 for all others."""

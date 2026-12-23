@@ -51,6 +51,10 @@ NAMES = {
     "living_some": "reset living units",
     "noise_dead": "noise on dead",
     "noise_living": "noise on living",
+    "dead_share": "wake up {share:.0%} of dead units",
+    "learn_new": "only new units learn",
+    "learn_old": "only old units learn",
+    "learn_head": "only last layer learns",
 }
 
 # Printed once at the start of a run, so the lines after it can be read alone.
@@ -100,6 +104,35 @@ The two parts together are exactly the "random noise, change {d:.0%}" arm.
 Compare these two lines to see which part of the noise does the repair.
 For these two, "weights moved" is smaller than {d:.0%}, since only a part of the noise is kept.
 """
+
+
+# Printed after GUIDE when the config asks for the share or learn arms.
+UNITS_GUIDE = """This run has two groups of new arms
+-----------------------------------
+It skips the arms with doses (shrink, noise, unlearning). Runs 009 to 012 measured them.
+
+Group 1: how many dead units must wake up?
+  wake up 5% of dead units = silent start, for a random 5 percent of the dead units
+                             in each layer. The same for the other shares.
+  "wake up, silent start" above is the same with 100 percent.
+Watch where the gain stops growing.
+
+Group 2: which units do the learning?
+These arms all start from the "wake up, silent start" network. Only the short
+lesson differs: some weights are not allowed to change during it.
+A unit learns when its incoming weights change.
+  only new units learn   = only the woken units learn, and the last layer
+  only old units learn   = only all other units learn, and the last layer
+  only last layer learns = no unit learns, only the last layer
+The last layer always learns, since it reads the answer out of the network.
+Their "stable" and "weights moved" equal those of the silent start: the repair is the same.
+"""
+
+
+def label(unit):
+    """The plain name of one arm, as printed in every line and in the final table."""
+    name = NAMES[unit["arm"]].format(**unit)
+    return name + (f", change {unit['dose']:.0%}" if unit["dose"] else "")
 
 
 def run_seed(x, y, seed, cfg, device, ckpt_path=None):
@@ -152,20 +185,20 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
     old = parameters_to_vector(model.parameters()).detach().clone()
     nxt = schedule[point + 1]
 
-    def lessons(net):
+    def lessons(net, trainable=None):
         # Repeat r uses the same batch order for every arm, so arms are compared fairly.
         return [probe(net, x_tr, nxt[y_tr], x_vol, nxt[y_vol], cfg["probe_epochs"],
-                      cfg["batch"], cfg["lr"], gen(seed, "probe", r))
+                      cfg["batch"], cfg["lr"], gen(seed, "probe", r), trainable)
                 for r in range(cfg["probe_repeats"])]
 
     units = []
 
-    def measure(arm, dose, net, **extra):
+    def measure(arm, dose, net, trainable=None, **extra):
         unit = {
             "arm": arm,
             "dose": dose,
             "displacement": arms.displacement(net, old),
-            "p": lessons(net),
+            "p": lessons(net, trainable),
             "stable": accuracy(net, x_stable, y_stable),
             # How many old labels the network still gets right. 20 means guessing.
             "memorized": accuracy(net, x_tr[vol_tr], task_labels[vol_tr]),
@@ -175,7 +208,7 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
         units.append(unit)
         base = sum(units[0]["p"]) / len(unit["p"])
         mean = sum(unit["p"]) / len(unit["p"])
-        name = NAMES[arm] + (f", change {dose:.0%}" if dose else "")
+        name = label(unit)
         note = "   (dose not reached)" if extra.get("reached") is False else ""
         print(f"  seed {seed}, {name:<28} P {mean:5.1f}%   gain {mean - base:+5.1f}   "
               f"stable {unit['stable']:4.1f}%   weights moved {unit['displacement']:5.1%}{note}",
@@ -242,6 +275,24 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
             arms.add_noise(net, dose, gen(seed, "noise", dose), keep)
             measure(arm, dose, net)
 
+    if "wake_shares" in cfg:
+        # How many dead units must wake up? Every share gets the same new weights
+        # as the full silent start, so the shares can be compared directly.
+        dead = arms.find_dead(model, x_tr)
+        for share in cfg["wake_shares"]:
+            net = copy.deepcopy(model)
+            picked = arms.pick_share(dead, share, gen(seed, "share", share))
+            n = arms.reset_units(net, picked, gen(seed, "dead"), silent=True)
+            measure("dead_share", None, net, units_reset=n, share=share)
+
+    if "learn_parts" in cfg:
+        # Which units do the learning? Same repaired network, only some weights may change.
+        dead = arms.find_dead(model, x_tr)
+        net = copy.deepcopy(model)
+        n = arms.reset_units(net, dead, gen(seed, "dead"), silent=True)
+        for part in cfg["learn_parts"]:
+            measure(f"learn_{part}", None, net, arms.learn_masks(net, dead, part), units_reset=n)
+
     # The arms must not have changed the damaged network itself.
     assert arms.displacement(model, old) == 0
     return {"seed": seed, "point": point, "volatile_classes": volatile_classes(seed),
@@ -256,8 +307,7 @@ def summary(results):
         base = [sum(r["units"][0]["p"]) / len(unit["p"]) for r in results]
         gains = [a - b for a, b in zip(p, base)]
         stable = sum(r["units"][i]["stable"] for r in results) / len(results)
-        name = NAMES[unit["arm"]] + (f", change {unit['dose']:.0%}" if unit["dose"] else "")
-        lines.append(f"{name:<30}{sum(p) / len(p):>6.1f}%{sum(gains) / len(gains):>+8.1f}"
+        lines.append(f"{label(unit):<30}{sum(p) / len(p):>6.1f}%{sum(gains) / len(gains):>+8.1f}"
                      f"{sum(g > 0 for g in gains):>19} of {len(gains):<4}{stable:>8.1f}%")
     fresh = sum(sum(r["fresh"]) / len(r["fresh"]) for r in results) / len(results)
     lines.append(f"{'a brand new network':<30}{fresh:>6.1f}%")
@@ -314,6 +364,8 @@ def main():
     print(GUIDE.format(tasks=cfg["point"] + 1, n=cfg["probe_epochs"], r=cfg["probe_repeats"]))
     if "control_noise_dose" in cfg:
         print(CONTROL_GUIDE.format(d=cfg["control_noise_dose"]))
+    if "wake_shares" in cfg or "learn_parts" in cfg:
+        print(UNITS_GUIDE)
     # Saved with every seed, so two runs with different numbers can be compared.
     machine = {
         "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
@@ -352,10 +404,17 @@ def main():
 
     print(f"Final table: averages over {len(results)} seeds.")
     print("\n".join(summary(results)))
-    print("\nRead it like this: compare lines with the same change. Does soft unlearning beat\n"
-          "random noise and shrink weights there? Then compare the two \"wake up\" lines:\n"
-          "does the silent start keep the gain and lose less on the stable classes?\n"
-          "This is a first look on dev seeds, not a final test.")
+    if cfg["doses"]:
+        print("\nRead it like this: compare lines with the same change. Does soft unlearning beat\n"
+              "random noise and shrink weights there? Then compare the two \"wake up\" lines:\n"
+              "does the silent start keep the gain and lose less on the stable classes?\n"
+              "This is a first look on dev seeds, not a final test.")
+    if "wake_shares" in cfg or "learn_parts" in cfg:
+        print("\nGroup 1: find the smallest share of dead units whose gain is close to the full\n"
+              "\"wake up, silent start\". Group 2: if \"only new units learn\" is close to the full\n"
+              "silent start, the woken units do the learning. If \"only old units learn\" is also\n"
+              "high, the old units can still learn once they get new inputs.\n"
+              "This is a first look on dev seeds, not a final test.")
     if "control_noise_dose" in cfg:
         print("\nControl arms: \"wake up some dead units\" and \"reset living units\" reset the same\n"
               "number of units. If only the first helps, the dead units are what matters.\n"

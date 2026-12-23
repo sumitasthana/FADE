@@ -50,13 +50,28 @@ def dead_units(model, x):
     return shares
 
 
-def probe(model, x, labels, x_val, labels_val, epochs, batch, lr, g):
+def freeze(model, trainable):
+    """Let only some weights of `model` change in later training.
+
+    `trainable` has one tensor per parameter, in the order of model.parameters(),
+    with 1 where a weight may change and 0 where it must stay. The gradient of a
+    weight marked 0 is set to zero. Adam then leaves that weight exactly as it is,
+    since this project uses no weight decay.
+    """
+    for p, mask in zip(model.parameters(), trainable, strict=True):
+        p.register_hook(lambda grad, mask=mask: grad * mask)
+
+
+def probe(model, x, labels, x_val, labels_val, epochs, batch, lr, g, trainable=None):
     """Measure plasticity: how well can `model` learn a new task?
 
     We train a copy with a fresh Adam and return the copy's accuracy.
     The copy is thrown away, so `model` itself is never changed.
+    With `trainable`, only the marked weights of the copy may change. See `freeze`.
     """
     trial = copy.deepcopy(model)
+    if trainable is not None:
+        freeze(trial, trainable)
     opt = torch.optim.Adam(trial.parameters(), lr=lr)
     train(trial, opt, x, labels, epochs, batch, g)
     return accuracy(trial, x_val, labels_val)
