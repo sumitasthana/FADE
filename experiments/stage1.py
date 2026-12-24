@@ -35,7 +35,7 @@ from pu.data import split
 from pu.model import init_linear
 from pu.rng import gen
 from pu.stream import make_schedule, picture_labels, volatile_classes
-from pu.train import accuracy, dead_units, probe, train, weight_size
+from pu.train import accuracy, dead_units, probe, train, variety, weight_size
 
 # Plain names for the printed lines. The saved files use the short names on the left.
 NAMES = {
@@ -127,6 +127,29 @@ A unit learns when its incoming weights change.
 The last layer always learns, since it reads the answer out of the network.
 Their "stable" and "weights moved" equal those of the silent start: the repair is the same.
 """
+
+
+# Printed after GUIDE when the config asks for the long lesson.
+COMPARE_GUIDE = """This run compares the repaired network with two new networks
+---------------------------------------------------------------
+  a brand new network     = new random weights, has seen nothing
+  pretrained new network  = a new network first trained for {pre} epochs on the stable
+                            classes only. It knows what the old network knows about
+                            them, but it has never seen the changing labels.
+If the repaired network still beats the pretrained one, its edge is more than
+knowing the stable classes already.
+
+Long lesson: each of four networks gets a lesson of {e} epochs instead of 1, and
+P is measured after every epoch. The four: nothing, wake up silent start, a brand
+new network, the pretrained new network. Watch if the gaps close with more epochs.
+
+Variety of responses, for the same four networks, per hidden layer: the effective
+rank. It counts how many independent signals a layer carries, from 1 (all units
+respond alike) up to the number of units in the layer. Dead units add nothing.
+"""
+
+COMPARE_NAMES = {"nothing": "nothing", "dead_silent": "wake up, silent start",
+                 "fresh": "a brand new network", "pretrained": "pretrained new network"}
 
 
 def label(unit):
@@ -293,10 +316,42 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
         for part in cfg["learn_parts"]:
             measure(f"learn_{part}", None, net, arms.learn_masks(net, dead, part), units_reset=n)
 
+    compare = {}
+    if "curve_epochs" in cfg:
+        # A fair new network: it first learns the stable classes, as the old network did.
+        pre = make_model(gen(seed, "pretrain")).to(device)
+        train(pre, torch.optim.Adam(pre.parameters(), lr=cfg["lr"]), x_tr[~vol_tr], y_tr[~vol_tr],
+              cfg["pretrain_epochs"], cfg["batch"], gen(seed, "pretrain", "train"))
+        silent = copy.deepcopy(model)
+        arms.dead_reset(silent, x_tr, gen(seed, "dead"), silent=True)
+        # Repeat r gets network nets[name](r). Only the brand new network differs per repeat.
+        nets = {"nothing": lambda r: model, "dead_silent": lambda r: silent,
+                "fresh": lambda r: make_model(gen(seed, "fresh", r)).to(device),
+                "pretrained": lambda r: pre}
+        # Same batch orders as the 1 epoch lessons, so epoch 1 here equals P above.
+        curves = {name: [probe(net(r), x_tr, nxt[y_tr], x_vol, nxt[y_vol], cfg["curve_epochs"],
+                               cfg["batch"], cfg["lr"], gen(seed, "probe", r), every_epoch=True)
+                         for r in range(cfg["probe_repeats"])]
+                  for name, net in nets.items()}
+        # Every 5th validation picture: all classes, and a table small enough for any GPU.
+        ranks = {name: variety(net(0), x_va[::5]) for name, net in nets.items()}
+        compare = {"pretrained_stable": accuracy(pre, x_stable, y_stable),
+                   "units_per_layer": [len(d) for _, d in arms.find_dead(model, x_va[:1])],
+                   "curves": curves, "variety": ranks}
+        print(f"  seed {seed}, pretrained new network: stable {compare['pretrained_stable']:.1f}%. "
+              f"P after each epoch of a {cfg['curve_epochs']} epoch lesson:", flush=True)
+        for name, runs in curves.items():
+            mean = [sum(c[e] for c in runs) / len(runs) for e in range(cfg["curve_epochs"])]
+            print(f"    {COMPARE_NAMES[name]:<24}" + "".join(f"{v:7.1f}" for v in mean))
+        print(f"  seed {seed}, variety of responses per hidden layer "
+              f"(units per layer: {' '.join(map(str, compare['units_per_layer']))}):")
+        for name, r in ranks.items():
+            print(f"    {COMPARE_NAMES[name]:<24}" + "".join(f"{v:7.1f}" for v in r), flush=True)
+
     # The arms must not have changed the damaged network itself.
     assert arms.displacement(model, old) == 0
     return {"seed": seed, "point": point, "volatile_classes": volatile_classes(seed),
-            "fresh": fresh, "units": units}
+            "fresh": fresh, "units": units} | compare
 
 
 def summary(results):
@@ -311,6 +366,22 @@ def summary(results):
                      f"{sum(g > 0 for g in gains):>19} of {len(gains):<4}{stable:>8.1f}%")
     fresh = sum(sum(r["fresh"]) / len(r["fresh"]) for r in results) / len(results)
     lines.append(f"{'a brand new network':<30}{fresh:>6.1f}%")
+    if "curves" in results[0]:
+        mean = lambda v: sum(v) / len(v)
+        epochs = len(results[0]["curves"]["nothing"][0])
+        stable = mean([r["pretrained_stable"] for r in results])
+        lines += ["", f"Pretrained new network: stable {stable:.1f}% right after its training.",
+                  "P after each epoch of the long lesson:",
+                  f"{'network':<26}" + "".join(f"{'epoch ' + str(e + 1):>9}" for e in range(epochs))]
+        for name in COMPARE_NAMES:
+            curve = [mean([mean([c[e] for c in r["curves"][name]]) for r in results]) for e in range(epochs)]
+            lines.append(f"{COMPARE_NAMES[name]:<26}" + "".join(f"{v:>9.1f}" for v in curve))
+        units = results[0]["units_per_layer"]
+        lines += ["", "Variety of responses (effective rank) per hidden layer:",
+                  f"{'network':<26}" + "".join(f"{f'layer {i + 1} of {n}':>15}" for i, n in enumerate(units))]
+        for name in COMPARE_NAMES:
+            ranks = [mean([r["variety"][name][i] for r in results]) for i in range(len(units))]
+            lines.append(f"{COMPARE_NAMES[name]:<26}" + "".join(f"{v:>15.1f}" for v in ranks))
     return lines
 
 
@@ -342,6 +413,8 @@ def main():
                    doses=[0.1], unlearn_max_steps=20, train_per_class=20, val_per_class=20)
         if "control_noise_dose" in cfg:
             cfg["control_noise_dose"] = 0.1
+        if "curve_epochs" in cfg:
+            cfg.update(curve_epochs=2, pretrain_epochs=1)
         out = out / "smoke"
     # This is a first look on dev seeds. Confirmation seeds wait for PREREG.md.
     assert all(0 <= s <= 9 for s in cfg["seeds"]), "This run uses dev seeds 0 to 9 only"
@@ -366,6 +439,8 @@ def main():
         print(CONTROL_GUIDE.format(d=cfg["control_noise_dose"]))
     if "wake_shares" in cfg or "learn_parts" in cfg:
         print(UNITS_GUIDE)
+    if "curve_epochs" in cfg:
+        print(COMPARE_GUIDE.format(pre=cfg["pretrain_epochs"], e=cfg["curve_epochs"]))
     # Saved with every seed, so two runs with different numbers can be compared.
     machine = {
         "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
@@ -414,6 +489,12 @@ def main():
               "\"wake up, silent start\". Group 2: if \"only new units learn\" is close to the full\n"
               "silent start, the woken units do the learning. If \"only old units learn\" is also\n"
               "high, the old units can still learn once they get new inputs.\n"
+              "This is a first look on dev seeds, not a final test.")
+    if "curve_epochs" in cfg:
+        print("\nLong lesson: if \"wake up, silent start\" stays above the pretrained new network\n"
+              "at every epoch, the repaired network learns better for more than knowing the\n"
+              "stable classes. Variety: compare \"nothing\" with the other three. A much lower\n"
+              "number means that layer carries fewer independent signals.\n"
               "This is a first look on dev seeds, not a final test.")
     if "control_noise_dose" in cfg:
         print("\nControl arms: \"wake up some dead units\" and \"reset living units\" reset the same\n"

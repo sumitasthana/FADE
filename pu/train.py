@@ -62,16 +62,45 @@ def freeze(model, trainable):
         p.register_hook(lambda grad, mask=mask: grad * mask)
 
 
-def probe(model, x, labels, x_val, labels_val, epochs, batch, lr, g, trainable=None):
+def variety(model, x):
+    """Return how varied the responses of each hidden layer are: the effective rank.
+
+    Each row of a layer's response table is one picture (in a convolution layer,
+    one picture at one position), each column is one unit. If all units respond
+    alike, the table carries few independent signals and the effective rank is
+    near 1. If every unit carries its own signal, it is near the number of units.
+    Dead units add nothing to it. Effective rank (Roy and Vetterli, 2007): take the
+    singular values of the table, divide them by their sum, and return e to the
+    power of their entropy.
+    """
+    ranks = []
+    with torch.no_grad():
+        for layer in model:
+            x = layer(x)
+            if isinstance(layer, torch.nn.ReLU):
+                flat = x.transpose(1, -1).reshape(-1, x.shape[1]).double()
+                # Singular values from the small units-by-units table, so a long table is cheap.
+                s = torch.linalg.eigvalsh(flat.T @ flat).clamp(min=0).sqrt()
+                ranks.append(torch.special.entr(s / s.sum()).sum().exp().item())
+    return ranks
+
+
+def probe(model, x, labels, x_val, labels_val, epochs, batch, lr, g, trainable=None,
+          every_epoch=False):
     """Measure plasticity: how well can `model` learn a new task?
 
     We train a copy with a fresh Adam and return the copy's accuracy.
     The copy is thrown away, so `model` itself is never changed.
     With `trainable`, only the marked weights of the copy may change. See `freeze`.
+    With `every_epoch`, return the accuracy after each epoch: a learning curve.
     """
     trial = copy.deepcopy(model)
     if trainable is not None:
         freeze(trial, trainable)
     opt = torch.optim.Adam(trial.parameters(), lr=lr)
-    train(trial, opt, x, labels, epochs, batch, g)
-    return accuracy(trial, x_val, labels_val)
+    scores = []
+    # One epoch at a time draws the same batch orders from `g` as all epochs at once.
+    for _ in range(epochs):
+        train(trial, opt, x, labels, 1, batch, g)
+        scores.append(accuracy(trial, x_val, labels_val))
+    return scores if every_epoch else scores[-1]

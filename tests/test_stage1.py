@@ -8,7 +8,7 @@ from experiments.stage1 import run_seed, summary
 from pu import arms, checkpoint, storage
 from pu.model import make_cnn, make_mlp
 from pu.rng import gen
-from pu.train import dead_units, freeze, train
+from pu.train import dead_units, freeze, train, variety
 
 # Small random data, so the tests need no download and run in seconds.
 X = torch.rand(400, 784, generator=gen("test-x"))
@@ -228,7 +228,31 @@ def test_share_and_learn_arms_are_in_the_result():
 def test_run_seed_works_on_tier_m():
     pictures = torch.rand(400, 3, 32, 32, generator=gen("test-pictures"))
     cfg = CFG | {"tier": "M", "doses": [0.1], "control_noise_dose": 0.1, "wake_shares": [0.5],
-                 "learn_parts": ["new", "old", "head"]}
+                 "learn_parts": ["new", "old", "head"], "curve_epochs": 2, "pretrain_epochs": 1}
     first = run_seed(pictures, Y, 0, cfg, "cpu")
     assert first == run_seed(pictures, Y, 0, cfg, "cpu")
     assert len(first["units"]) == 16
+    assert first["units_per_layer"] == [32, 64, 256]
+
+
+def test_variety_counts_independent_signals():
+    x = torch.zeros(6, 5)
+    x[0, 0] = x[1, 1] = x[2, 2] = 1  # three units with their own signal, two dead units
+    assert variety(torch.nn.Sequential(torch.nn.ReLU()), x) == [pytest.approx(3)]
+    x = torch.ones(6, 5)  # five units that all respond alike
+    assert variety(torch.nn.Sequential(torch.nn.ReLU()), x) == [pytest.approx(1)]
+
+
+def test_long_lesson_starts_where_the_short_lesson_ends():
+    cfg = CFG | {"doses": [], "curve_epochs": 2, "pretrain_epochs": 1}
+    result = run_seed(X, Y, 0, cfg, "cpu")
+    assert result == run_seed(X, Y, 0, cfg, "cpu")
+    first_epoch = {name: [c[0] for c in runs] for name, runs in result["curves"].items()}
+    assert first_epoch["nothing"] == result["units"][0]["p"]
+    assert first_epoch["dead_silent"] == result["units"][3]["p"]
+    assert first_epoch["fresh"] == result["fresh"]
+    assert all(len(c) == 2 for runs in result["curves"].values() for c in runs)
+    assert result["units_per_layer"] == [256, 256, 256]
+    assert all(len(r) == 3 for r in result["variety"].values())
+    # Header, 4 arms, new network; then 3 lines and 4 curves; then 2 lines and 4 rank rows.
+    assert len(summary([result])) == 6 + 1 + 3 + 4 + 1 + 2 + 4
