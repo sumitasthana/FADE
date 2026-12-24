@@ -54,6 +54,8 @@ Status words:
 | [F018](findings/F018_real_forgetting_does_not_restore_learning.md) | 2026-12-22 | On tier M after task 9 the network knows 44 percent of the old labels. Soft unlearning brings this to 24, and learning improves by about 1 point. The repair that forgets nothing gains 26.6. | 010 | Solid for the dev seeds, for the two methods tried | Claim C2 fails in the fair case too. The forgetting direction is closed for this stream. The project question needs to be rewritten. |
 | [F019](findings/F019_noise_repairs_through_dead_units_but_any_new_units_help.md) | 2026-12-22 | Noise repairs only through the weights that lead into dead units: that part gains +31.8, the rest -6.8. But resetting the same number of living units also gains +30.0, at a high cost for the stable classes. | 011 | Solid for the dev seeds on tier S | The network needs new units. Dead units are not special as a source of repair, only in cost. The claim about dead units needs new wording after run 012. |
 | [F020](findings/F020_controls_on_tier_m_dead_units_matter_more.md) | 2026-12-22 | On tier M noise also repairs only through the dead units. Resetting living units gains about half as much as waking the same number of dead units, where it was 83 percent on tier S. Under a third of the dead units gives 95 percent of the full repair. | 012 | Solid for the dev seeds on tier M | The claim about dead units is replaced by a claim about new units and their cost. |
+| [F021](findings/F021_few_new_units_are_enough_and_old_units_can_still_learn.md) | 2026-12-24 | Waking 5 percent of the dead units (18 units) gives 83 percent of the repair. In the repaired network the new units alone do all the learning needed, and the old units alone still reach 81 percent of it. | 013 | Solid for the dev seeds on tier S | The old units have not lost their ability to learn. The damaged network lacks fresh signals, and a few new units supply them. |
+| [F022](findings/F022_on_tier_m_new_units_do_the_learning_old_units_add_little.md) | 2026-12-24 | On tier M a quarter of the dead units also gives 95 percent of the repair. The new units alone reach 88 and 95 percent of the gain. The old units alone reach 40 and 50 percent, little more than the last layer alone. | 014 | Solid for the dev seeds on tier M | A few new units are enough on both tiers. Whether the old units can still learn differs between the tiers. |
 
 ## Findings by run
 
@@ -71,6 +73,8 @@ Status words:
 | 010 | no notebook, pod run | F017, F018 |
 | 011 | `011_stage1_controls_point22` | F019 |
 | 012 | no notebook, pod run | F020 |
+| 013 | `013_stage1_units_point22` | F021 |
+| 014 | no notebook, pod run | F022 |
 
 ## Open questions
 
@@ -90,8 +94,9 @@ Status words:
 | Can we wake up dead units without losing stable accuracy? | F013 | Answered by run 009: yes. See F015. |
 | Does a repair last when training goes on after it? | F013, F015, F017 | Train on for some tasks after the repair and measure again. This is the main open question now. |
 | Does the repaired network still beat a brand new one when the test lesson is longer? | F017 | Repeat the measurement with a lesson of 5 epochs. The checkpoints make this cheap. |
-| How many new units does the network need to learn like a new one? | F019, F020 | Wake up 10, 25, 50 and 100 percent of the dead units. No new training is needed. |
-| Have the old living units lost learning ability too? | F019 | Give the test lesson with the new units frozen, and with the old units frozen, and compare. |
+| How many new units does the network need to learn like a new one? | F019, F020 | Answered on tier S by run 013: about 2 percent of the hidden units give 83 percent of the repair. See F021. On tier M by run 014: about 3 percent give 70 to 75 percent. See F022. |
+| Have the old living units lost learning ability too? | F019 | Answered on tier S by run 013: no, they reach 81 percent of the gain once new units exist. See F021. On tier M by run 014: mostly yes, they add little beyond the last layer. See F022. Why the tiers differ is open. |
+| Do the living units respond too much alike after many tasks, so that later layers have little to learn from? | F021 | Measure the variety of the responses of each layer (for example the effective rank) before and after the repair. The saved networks allow this without a GPU run. |
 
 ## Words used here
 
