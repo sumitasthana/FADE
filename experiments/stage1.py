@@ -148,8 +148,27 @@ rank. It counts how many independent signals a layer carries, from 1 (all units
 respond alike) up to the number of units in the layer. Dead units add nothing.
 """
 
+# Printed after GUIDE when the config asks to train on after the repair.
+LASTING_GUIDE = """This run checks if the repair lasts
+-----------------------------------
+After the repair point, three networks keep training on the stream for {k} more tasks:
+  nothing                = the old network, not repaired
+  wake up, silent start  = the repaired network
+  a brand new network    = a new network that starts at the first task after the repair
+The old and the repaired network keep the optimizer state of the old training, as if
+training had simply gone on. The new network starts with its own.
+After each task we measure P again, on the task after it, with the same short lesson.
+If the repaired network falls back toward "nothing" while the new one stays higher,
+the repair does not last. We also count the dead units after each task.
+"""
+
 COMPARE_NAMES = {"nothing": "nothing", "dead_silent": "wake up, silent start",
                  "fresh": "a brand new network", "pretrained": "pretrained new network"}
+
+
+def shown(epochs):
+    """The epochs to print in a learning curve. A long curve shows a few of them only."""
+    return [e for e in range(epochs) if epochs <= 10 or e + 1 in (1, 2, 3, 5, 10, 15, 20, 30, 50)]
 
 
 def label(unit):
@@ -172,7 +191,8 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
     point = cfg["point"]
     # Two extra tasks in the schedule: the repair comes after task `point`,
     # and the short lesson needs the task after it.
-    schedule = torch.tensor(make_schedule(seed, point + 2), device=device)
+    # Training on after the repair needs more tasks. The first tasks stay the same.
+    schedule = torch.tensor(make_schedule(seed, point + 2 + cfg.get("after_tasks", 0)), device=device)
     vol = torch.tensor(volatile_classes(seed), device=device)
     is_vol = torch.isin(y_va, vol)
     x_vol, y_vol = x_va[is_vol], y_va[is_vol]
@@ -208,7 +228,7 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
     old = parameters_to_vector(model.parameters()).detach().clone()
     nxt = schedule[point + 1]
 
-    def lessons(net, trainable=None):
+    def lessons(net, trainable=None, nxt=nxt):
         # Repeat r uses the same batch order for every arm, so arms are compared fairly.
         return [probe(net, x_tr, nxt[y_tr], x_vol, nxt[y_vol], cfg["probe_epochs"],
                       cfg["batch"], cfg["lr"], gen(seed, "probe", r), trainable)
@@ -340,13 +360,39 @@ def run_seed(x, y, seed, cfg, device, ckpt_path=None):
                    "curves": curves, "variety": ranks}
         print(f"  seed {seed}, pretrained new network: stable {compare['pretrained_stable']:.1f}%. "
               f"P after each epoch of a {cfg['curve_epochs']} epoch lesson:", flush=True)
+        print(f"    {'epoch':<24}" + "".join(f"{e + 1:7}" for e in shown(cfg["curve_epochs"])))
         for name, runs in curves.items():
-            mean = [sum(c[e] for c in runs) / len(runs) for e in range(cfg["curve_epochs"])]
+            mean = [sum(c[e] for c in runs) / len(runs) for e in shown(cfg["curve_epochs"])]
             print(f"    {COMPARE_NAMES[name]:<24}" + "".join(f"{v:7.1f}" for v in mean))
         print(f"  seed {seed}, variety of responses per hidden layer "
               f"(units per layer: {' '.join(map(str, compare['units_per_layer']))}):")
         for name, r in ranks.items():
             print(f"    {COMPARE_NAMES[name]:<24}" + "".join(f"{v:7.1f}" for v in r), flush=True)
+
+    if "after_tasks" in cfg:
+        # Does the repair last? Train three networks on the next tasks and measure P after each.
+        silent = copy.deepcopy(model)
+        arms.dead_reset(silent, x_tr, gen(seed, "dead"), silent=True)
+        after = {}
+        for name, net in (("nothing", copy.deepcopy(model)), ("dead_silent", silent),
+                          ("fresh", make_model(gen(seed, "fresh", 0)).to(device))):
+            net_opt = torch.optim.Adam(net.parameters(), lr=cfg["lr"])
+            if name != "fresh":
+                # A real copy: the two networks must not share the optimizer's numbers.
+                net_opt.load_state_dict(copy.deepcopy(opt.state_dict()))
+            after[name] = []
+            for task in range(point + 1, point + 1 + cfg["after_tasks"]):
+                # The same labels and batch order as the old training would have had.
+                train(net, net_opt, x_tr, picture_labels(y_tr.cpu(), seed, task).to(device),
+                      cfg["epochs_per_task"], cfg["batch"], gen(seed, task, "train"))
+                step = {"task": task, "p": lessons(net, nxt=schedule[task + 1]),
+                        "stable": accuracy(net, x_stable, y_stable), "dead_units": dead_units(net, x_va)}
+                after[name].append(step)
+                print(f"  seed {seed}, {COMPARE_NAMES[name]:<22} after task {task}: "
+                      f"P {sum(step['p']) / len(step['p']):5.1f}%   stable {step['stable']:4.1f}%   "
+                      f"dead units per layer {' '.join(f'{d:.0f}%' for d in step['dead_units'])}",
+                      flush=True)
+        compare["after"] = after
 
     # The arms must not have changed the damaged network itself.
     assert arms.displacement(model, old) == 0
@@ -372,9 +418,9 @@ def summary(results):
         stable = mean([r["pretrained_stable"] for r in results])
         lines += ["", f"Pretrained new network: stable {stable:.1f}% right after its training.",
                   "P after each epoch of the long lesson:",
-                  f"{'network':<26}" + "".join(f"{'epoch ' + str(e + 1):>9}" for e in range(epochs))]
+                  f"{'network':<26}" + "".join(f"{'epoch ' + str(e + 1):>9}" for e in shown(epochs))]
         for name in COMPARE_NAMES:
-            curve = [mean([mean([c[e] for c in r["curves"][name]]) for r in results]) for e in range(epochs)]
+            curve = [mean([mean([c[e] for c in r["curves"][name]]) for r in results]) for e in shown(epochs)]
             lines.append(f"{COMPARE_NAMES[name]:<26}" + "".join(f"{v:>9.1f}" for v in curve))
         units = results[0]["units_per_layer"]
         lines += ["", "Variety of responses (effective rank) per hidden layer:",
@@ -382,6 +428,28 @@ def summary(results):
         for name in COMPARE_NAMES:
             ranks = [mean([r["variety"][name][i] for r in results]) for i in range(len(units))]
             lines.append(f"{COMPARE_NAMES[name]:<26}" + "".join(f"{v:>15.1f}" for v in ranks))
+    if "after" in results[0]:
+        mean = lambda v: sum(v) / len(v)
+        p = lambda step: mean(step["p"])
+        tasks = [s["task"] for s in results[0]["after"]["nothing"]]
+        # Where each network starts: P at the repair point, from the units above.
+        start = {"nothing": lambda r: p(r["units"][0]), "dead_silent": lambda r: p(r["units"][3]),
+                 "fresh": lambda r: mean(r["fresh"])}
+        lines += ["", "P while training goes on after the repair (\"start\" = right after the repair):",
+                  f"{'network':<26}{'start':>7}" + "".join(f"{'task ' + str(t):>9}" for t in tasks)]
+        for name in start:
+            row = [mean([start[name](r) for r in results])]
+            row += [mean([p(r["after"][name][i]) for r in results]) for i in range(len(tasks))]
+            lines.append(f"{COMPARE_NAMES[name]:<26}{row[0]:>6.1f}%" + "".join(f"{v:>8.1f}%" for v in row[1:]))
+        wins = sum(p(r["after"]["dead_silent"][-1]) > p(r["after"]["fresh"][-1]) for r in results)
+        lines.append(f"Seeds where the repaired network beats the new one after task {tasks[-1]}: "
+                     f"{wins} of {len(results)}")
+        layers = len(results[0]["after"]["nothing"][0]["dead_units"])
+        lines += ["", f"Dead units after task {tasks[-1]}, in percent:",
+                  f"{'network':<26}" + "".join(f"{'layer ' + str(i + 1):>9}" for i in range(layers))]
+        for name in start:
+            dead = [mean([r["after"][name][-1]["dead_units"][i] for r in results]) for i in range(layers)]
+            lines.append(f"{COMPARE_NAMES[name]:<26}" + "".join(f"{v:>8.0f}%" for v in dead))
     return lines
 
 
@@ -415,6 +483,8 @@ def main():
             cfg["control_noise_dose"] = 0.1
         if "curve_epochs" in cfg:
             cfg.update(curve_epochs=2, pretrain_epochs=1)
+        if "after_tasks" in cfg:
+            cfg["after_tasks"] = 2
         out = out / "smoke"
     # This is a first look on dev seeds. Confirmation seeds wait for PREREG.md.
     assert all(0 <= s <= 9 for s in cfg["seeds"]), "This run uses dev seeds 0 to 9 only"
@@ -441,6 +511,8 @@ def main():
         print(UNITS_GUIDE)
     if "curve_epochs" in cfg:
         print(COMPARE_GUIDE.format(pre=cfg["pretrain_epochs"], e=cfg["curve_epochs"]))
+    if "after_tasks" in cfg:
+        print(LASTING_GUIDE.format(k=cfg["after_tasks"]))
     # Saved with every seed, so two runs with different numbers can be compared.
     machine = {
         "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
@@ -495,6 +567,11 @@ def main():
               "at every epoch, the repaired network learns better for more than knowing the\n"
               "stable classes. Variety: compare \"nothing\" with the other three. A much lower\n"
               "number means that layer carries fewer independent signals.\n"
+              "This is a first look on dev seeds, not a final test.")
+    if "after_tasks" in cfg:
+        print("\nTraining on: if \"wake up, silent start\" stays near \"a brand new network\" at\n"
+              "every task, the repair lasts. If it slides down toward \"nothing\", it does not.\n"
+              "Rising dead units in the repaired network would say why.\n"
               "This is a first look on dev seeds, not a final test.")
     if "control_noise_dose" in cfg:
         print("\nControl arms: \"wake up some dead units\" and \"reset living units\" reset the same\n"

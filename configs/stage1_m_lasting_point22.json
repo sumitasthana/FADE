@@ -1,0 +1,17 @@
+{
+  "tier": "M",
+  "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  "point": 22,
+  "epochs_per_task": 30,
+  "probe_epochs": 1,
+  "probe_repeats": 5,
+  "lr": 0.001,
+  "batch": 16,
+  "train_per_class": 1000,
+  "val_per_class": 500,
+  "doses": [],
+  "unlearn_max_steps": 2000,
+  "curve_epochs": 20,
+  "pretrain_epochs": 30,
+  "after_tasks": 8
+}

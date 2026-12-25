@@ -256,3 +256,16 @@ def test_long_lesson_starts_where_the_short_lesson_ends():
     assert all(len(r) == 3 for r in result["variety"].values())
     # Header, 4 arms, new network; then 3 lines and 4 curves; then 2 lines and 4 rank rows.
     assert len(summary([result])) == 6 + 1 + 3 + 4 + 1 + 2 + 4
+
+
+def test_training_on_after_the_repair_continues_the_old_training():
+    cfg = CFG | {"doses": [], "after_tasks": 2}
+    result = run_seed(X, Y, 0, cfg, "cpu")
+    assert result == run_seed(X, Y, 0, cfg, "cpu")
+    assert [s["task"] for s in result["after"]["fresh"]] == [2, 3]
+    # The old network trained on by one task is the network a run with a later repair point
+    # trains: same labels, batch order and optimizer state. So it gets the same P.
+    later = run_seed(X, Y, 0, cfg | {"point": 2, "after_tasks": 0}, "cpu")
+    assert result["after"]["nothing"][0]["p"] == later["units"][0]["p"]
+    # Header, 4 arms, new network; then 3 lines, 3 networks, wins; then 3 lines, 3 networks.
+    assert len(summary([result])) == 6 + 3 + 3 + 1 + 3 + 3
