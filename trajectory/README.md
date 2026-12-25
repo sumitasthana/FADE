@@ -56,6 +56,8 @@ Status words:
 | [F020](findings/F020_controls_on_tier_m_dead_units_matter_more.md) | 2026-12-22 | On tier M noise also repairs only through the dead units. Resetting living units gains about half as much as waking the same number of dead units, where it was 83 percent on tier S. Under a third of the dead units gives 95 percent of the full repair. | 012 | Solid for the dev seeds on tier M | The claim about dead units is replaced by a claim about new units and their cost. |
 | [F021](findings/F021_few_new_units_are_enough_and_old_units_can_still_learn.md) | 2026-12-24 | Waking 5 percent of the dead units (18 units) gives 83 percent of the repair. In the repaired network the new units alone do all the learning needed, and the old units alone still reach 81 percent of it. | 013 | Solid for the dev seeds on tier S | The old units have not lost their ability to learn. The damaged network lacks fresh signals, and a few new units supply them. |
 | [F022](findings/F022_on_tier_m_new_units_do_the_learning_old_units_add_little.md) | 2026-12-24 | On tier M a quarter of the dead units also gives 95 percent of the repair. The new units alone reach 88 and 95 percent of the gain. The old units alone reach 40 and 50 percent, little more than the last layer alone. | 014 | Solid for the dev seeds on tier M | A few new units are enough on both tiers. Whether the old units can still learn differs between the tiers. |
+| [F023](findings/F023_repaired_network_edge_is_speed_and_variety_does_not_explain_learning.md) | 2026-12-24 | The repaired network beats a new network pretrained on the stable classes by 4.6 points after 1 epoch, but only 1.3 after 5. Without repair the network stays 22 points behind after 5 epochs. The damaged network's responses are far less varied than a new one's, but so are those of the pretrained network, which learns well. | 015 | Solid for the dev seeds on tier S | After the repair the network learns as well as a new one, a little faster at first. Low variety of responses does not explain the loss. |
+| [F024](findings/F024_on_tier_m_the_repaired_network_learns_fast_then_stalls.md) | 2026-12-24 | On tier M the repaired network is 12 points above a new network after 1 epoch, then stalls. After 5 epochs a new network pretrained on the stable classes is ahead of it in 10 of 10 seeds (after task 22). Effective rank shows no steady link to learning. | 016 | Solid for the dev seeds on tier M | The repair gives fast early learning, not a better network. Whether it lasts is now the main open question. |
 
 ## Findings by run
 
@@ -75,6 +77,8 @@ Status words:
 | 012 | no notebook, pod run | F020 |
 | 013 | `013_stage1_units_point22` | F021 |
 | 014 | no notebook, pod run | F022 |
+| 015 | `015_stage1_compare_point22` | F023 |
+| 016 | no notebook, pod run | F024 |
 
 ## Open questions
 
@@ -93,10 +97,11 @@ Status words:
 | Does random noise repair the network by waking up dead units? | F013 | Partly answered from the saved results of run 008: noise wakes units in layer 1 only, and shrinking wakes none. So dead units are not the whole damage. Answered for noise by run 011: its repair comes only from the weights into dead units. See F019. Still open: what does shrinking repair? |
 | Can we wake up dead units without losing stable accuracy? | F013 | Answered by run 009: yes. See F015. |
 | Does a repair last when training goes on after it? | F013, F015, F017 | Train on for some tasks after the repair and measure again. This is the main open question now. |
-| Does the repaired network still beat a brand new one when the test lesson is longer? | F017 | Repeat the measurement with a lesson of 5 epochs. The checkpoints make this cheap. |
+| Does the repaired network still beat a brand new one when the test lesson is longer? | F017 | Answered on tier S by run 015: only a little. The edge is +2.9 after 1 epoch and +0.7 after 5. See F023. On tier M by run 016: no, a pretrained new network passes it by epoch 3 to 5. See F024. |
 | How many new units does the network need to learn like a new one? | F019, F020 | Answered on tier S by run 013: about 2 percent of the hidden units give 83 percent of the repair. See F021. On tier M by run 014: about 3 percent give 70 to 75 percent. See F022. |
 | Have the old living units lost learning ability too? | F019 | Answered on tier S by run 013: no, they reach 81 percent of the gain once new units exist. See F021. On tier M by run 014: mostly yes, they add little beyond the last layer. See F022. Why the tiers differ is open. |
-| Do the living units respond too much alike after many tasks, so that later layers have little to learn from? | F021 | Measure the variety of the responses of each layer (for example the effective rank) before and after the repair. The saved networks allow this without a GPU run. |
+| Do the living units respond too much alike after many tasks, so that later layers have little to learn from? | F021 | Run 015 measured the effective rank on tier S: the damaged network has little variety, but so does a pretrained network that learns well. So this measure does not explain the loss. See F023. On tier M the damaged network has more variety than a new one in two of three layers. See F024. |
+| Why does the repaired network stall after 2 epochs on tier M? | F024 | Train on for several tasks after the repair and watch P. Also a longer lesson with only the new units learning. |
 
 ## Words used here
 
